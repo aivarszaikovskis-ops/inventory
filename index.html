@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101418">
+<title>Cooleru inventarizācija</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+/* VOICE: calm warehouse tool, readable at arm's length on a handheld
+   IDEA: a stock-take clipboard with a big verdict lamp, synced through a Google Sheet
+   PICTURE: scan field + live camera + huge verdict panel (green / red / amber)
+   COLOUR and TYPE: white, ink #101418, yellow #ffd84a behind the key figure; Manrope
+   LAYOUT: manager = scan, counters, lists, import/export, connection; scanner = scan + verdict + recent */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#eef1f4);--mute:light-dark(#5b6670,#9aa6b0);--line:light-dark(#e2e6ea,#29313a);--soft:light-dark(#f4f6f8,#182029);--y:#ffd84a;--ok:light-dark(#0f8a4b,#2bc275);--bad:light-dark(#d1242f,#ff5a63);--dup:light-dark(#b86e00,#f3a530)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(16px,3vw,36px) max(4vw,14px);max-width:1240px;margin:0 auto}
+h1{font-size:clamp(24px,4vw,40px);line-height:1.05;margin:0 0 4px;text-wrap:balance}
+h2{font-size:20px;margin:0 0 12px}
+.sub{color:var(--mute);margin:0}
+.head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:flex-start}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:20px;margin-top:18px}
+.card{border:1px solid var(--line);border-radius:14px;padding:18px;background:var(--bg)}
+label{font-weight:600;font-size:14px;display:block;margin-bottom:6px}
+input[type=text],input[type=url],input[type=search],input[type=password],textarea,select{font:inherit;font-size:16px;width:100%;padding:12px 14px;border:2px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+#scan{font-size:24px;font-weight:700;letter-spacing:.02em;padding:16px;border-color:var(--ink)}
+input:focus-visible,textarea:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--y);outline-offset:2px}
+button,.btn{font:inherit;font-weight:700;font-size:15px;min-height:44px;padding:10px 16px;border-radius:10px;border:2px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
+button.ghost,.btn.ghost{background:transparent;color:var(--ink)}
+button:disabled{opacity:.4;cursor:not-allowed}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.hint{font-size:13px;color:var(--mute);margin:8px 0 0}
+.chip{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600;padding:6px 12px;border-radius:99px;background:var(--soft);min-height:36px;border:0;color:var(--ink)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--mute);flex:none}.dot.on{background:var(--ok)}.dot.wait{background:var(--dup)}.dot.err{background:var(--bad)}
+.verdict{border-radius:14px;min-height:220px;display:flex;flex-direction:column;justify-content:center;padding:22px;background:var(--soft);color:var(--ink);transition:background .15s}
+.verdict .big{font-size:clamp(32px,6vw,56px);font-weight:800;line-height:1}
+.verdict .sn{font-size:clamp(18px,3vw,26px);font-weight:700;margin-top:10px;overflow-wrap:anywhere}
+.verdict .info{margin-top:6px;font-size:15px;opacity:.92;overflow-wrap:anywhere}
+.verdict.ok{background:var(--ok);color:#fff}.verdict.bad{background:var(--bad);color:#fff}.verdict.dup{background:var(--dup);color:#fff}
+@keyframes pop{from{transform:scale(.97)}to{transform:none}}
+.verdict.flash{animation:pop .18s ease-out}
+@media(prefers-reduced-motion:reduce){.verdict.flash{animation:none}.verdict{transition:none}}
+.camBox{position:relative;margin-top:12px;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:4/3;max-height:48vh}
+.camBox video{width:100%;height:100%;object-fit:cover;display:block}
+.camBox::after{content:"";position:absolute;left:10%;right:10%;top:50%;height:2px;background:#ff3b3b;box-shadow:0 0 8px #ff3b3b}
+.camBox .frame{position:absolute;inset:22% 8%;border:3px solid rgb(255 255 255/.85);border-radius:10px}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:20px}
+.stat{border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.stat b{display:block;font-size:clamp(24px,3.4vw,34px);line-height:1.1;font-variant-numeric:tabular-nums}
+.stat span{font-size:13px;color:var(--mute)}
+.stat.key{background:var(--y);border-color:var(--y);color:#101418}.stat.key span{color:#3b3410}
+.bar{height:10px;border-radius:6px;background:var(--soft);overflow:hidden;margin-top:12px}.bar i{display:block;height:100%;background:var(--ok);width:0;transition:width .3s}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+.tabs button{background:transparent;color:var(--ink);border-color:var(--line)}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:600}
+td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.t{white-space:nowrap}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:13px;font-weight:700;color:#fff;white-space:nowrap}
+.pill.ok{background:var(--ok)}.pill.bad{background:var(--bad)}.pill.dup{background:var(--dup)}.pill.miss{background:var(--mute)}
+.pend{font-size:12px;color:var(--dup);font-weight:700;margin-left:6px;white-space:nowrap}
+.x{min-height:36px;padding:4px 10px;font-size:13px;background:transparent;color:var(--mute);border-color:var(--line)}
+.empty{color:var(--mute);padding:24px 0;text-align:center}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+.listwrap{max-height:520px;overflow:auto;margin-top:12px}
+.recent{list-style:none;margin:0;padding:0}
+.recent li{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)}
+.recent b{overflow-wrap:anywhere}.recent small{color:var(--mute);display:block;font-size:13px}
+.modal{position:fixed;inset:0;background:rgb(0 0 0/.45);display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
+.modal.on{display:flex}.modal .card{max-width:440px;width:100%}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:10px;font-weight:600;display:none;z-index:10;max-width:90vw;text-align:center}
+.chk{display:flex;gap:8px;align-items:center;font-weight:400;font-size:14px;margin-top:8px}
+.chk input{width:20px;height:20px;flex:none}
+textarea{min-height:110px;resize:vertical}
+.wide{width:100%;margin-top:10px;font-size:17px;min-height:52px}
+.banner{background:var(--y);color:#101418;border-radius:12px;padding:12px 16px;margin-top:14px;font-weight:600}
+.banner a{color:inherit}
+.qr{background:#fff;padding:10px;border-radius:10px;display:inline-block;margin-top:10px}
+.linkbox{font-size:13px;word-break:break-all;background:var(--soft);padding:8px 10px;border-radius:8px;margin-top:8px}
+.mob{display:none}
+body.m .mgr{display:none}body.m .mob{display:block}
+body.m .top{grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px}
+body.m .verdict{min-height:160px}
+body.m h1{font-size:22px}
+.mbar{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:10px max(4vw,14px)}
+.mbar .row{justify-content:space-between}
+.mprog{font-weight:800;font-size:18px;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+@media(max-width:820px){.top,.cols{grid-template-columns:minmax(0,1fr)}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stat.key{grid-column:1/-1}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<div class="mbar mob">
+  <div class="row">
+    <span class="mprog" id="mProg">0 / 0</span>
+    <span class="chip"><span class="dot" id="syncDot2"></span><span id="syncTxt2">—</span></span>
+  </div>
+  <div class="bar" style="margin-top:8px"><i id="barFill2"></i></div>
+</div>
+
+<div class="band">
+  <div class="head">
+    <div>
+      <h1>Cooleru inventarizācija</h1>
+      <p class="sub mgr" id="srcLine">Saraksts nav ielādēts.</p>
+    </div>
+    <div class="row">
+      <span class="chip mgr"><span class="dot" id="syncDot"></span><span id="syncTxt">—</span></span>
+      <button type="button" class="chip" id="whoChip">Darbinieks: —</button>
+      <a class="btn ghost mgr" href="#skenet">Skenēšanas skats</a>
+      <a class="btn ghost mob" href="#vaditajs" id="toMgr" style="display:none">Vadītājs</a>
+    </div>
+  </div>
+  <div class="banner" id="cfgBanner" hidden>Nav savienojuma ar Google tabulu — skenējumi glabājas tikai šajā ierīcē. <a href="#vaditajs" id="cfgLink">Iestatīt savienojumu</a></div>
+
+  <div class="top">
+    <div class="card">
+      <form id="scanForm" autocomplete="off">
+        <label for="scan">Skenējiet vai ievadiet sērijas numuru</label>
+        <input type="text" id="scan" autofocus spellcheck="false" autocapitalize="characters" placeholder="Sērijas Nr.">
+        <div class="row" style="margin-top:10px">
+          <button type="submit">Pārbaudīt</button>
+          <button type="button" class="ghost" id="undoBtn">Atsaukt pēdējo</button>
+        </div>
+      </form>
+      <button type="button" class="ghost wide" id="camBtn">Skenēt ar kameru</button>
+      <div class="camBox" id="camBox" hidden><video id="camVid" playsinline muted></video><div class="frame"></div></div>
+      <p class="hint">HH skeneris ieraksta numuru un nospiež Enter — pārbaude notiek uzreiz. Kamera skenē nepārtraukti: vienkārši pavērsiet to pret nākamo svītrkodu. <label for="camFile" style="display:inline;font:inherit;text-decoration:underline;cursor:pointer">Skenēt no foto</label></p>
+      <input type="file" id="camFile" accept="image/*" capture="environment" hidden>
+      <label class="chk"><input type="checkbox" id="optHH"> HH režīms — neatvērt ekrāna tastatūru</label>
+      <label class="chk"><input type="checkbox" id="optSound" checked> Skaņas signāls</label>
+    </div>
+    <div class="verdict" id="verdict" aria-live="assertive">
+      <div class="big" id="vBig">Gatavs skenēšanai</div>
+      <div class="sn" id="vSn"></div>
+      <div class="info" id="vInfo">Rezultāts parādīsies šeit.</div>
+    </div>
+  </div>
+
+  <div class="mob" style="margin-top:16px">
+    <h2>Pēdējie skenējumi</h2>
+    <ul class="recent" id="recent"></ul>
+  </div>
+
+  <div class="mgr">
+    <div class="stats">
+      <div class="stat key"><b id="sProg">0 %</b><span>Saraksta izpilde</span></div>
+      <div class="stat"><b id="sTotal">0</b><span>Sarakstā kopā</span></div>
+      <div class="stat"><b id="sOk" style="color:var(--ok)">0</b><span>Atrasti</span></div>
+      <div class="stat"><b id="sBad" style="color:var(--dup)">0</b><span>Nav sarakstā</span></div>
+      <div class="stat"><b id="sMiss" style="color:var(--bad)">0</b><span>Vēl nav atrasti</span></div>
+    </div>
+    <div class="bar"><i id="barFill"></i></div>
+    <p class="hint" id="workers"></p>
+  </div>
+</div>
+
+<div class="band mgr">
+  <div class="row" style="justify-content:space-between">
+    <div class="tabs" role="tablist" id="tabs">
+      <button role="tab" data-t="scans" aria-selected="true">Noskenētie</button>
+      <button role="tab" data-t="bad" aria-selected="false">Nav sarakstā</button>
+      <button role="tab" data-t="miss" aria-selected="false">Vēl nav atrasti</button>
+      <button role="tab" data-t="list" aria-selected="false">Viss saraksts</button>
+    </div>
+    <div style="width:min(280px,100%)"><input type="search" id="q" placeholder="Meklēt…" aria-label="Meklēt"></div>
+  </div>
+  <div class="listwrap scroll"><table class="stack" id="tbl"></table></div>
+</div>
+
+<div class="band mgr">
+  <div class="cols">
+    <div class="card">
+      <h2>1. Ielādēt sarakstu</h2>
+      <div id="adminOnly">
+        <label for="file">Excel fails (.xlsx, .xls) vai CSV</label>
+        <input type="file" id="file" accept=".xlsx,.xls,.xlsm,.xlsb,.csv,.txt,.tsv">
+        <p class="hint">Sērijas numuri tiek ņemti no kolonnas <b>Serial Number</b>, modelis — no <b>Item</b>. Nav svarīgi, kurā kolonnā vai rindā tās atrodas.</p>
+        <div id="colPick" hidden style="margin-top:12px">
+          <label for="col">Kolonna ar sērijas numuriem</label>
+          <select id="col"></select>
+          <label class="chk"><input type="checkbox" id="hasHead" checked> Pirmā rinda ir virsraksts</label>
+          <div class="row" style="margin-top:10px"><button type="button" id="useCol">Ielādēt šo kolonnu</button></div>
+        </div>
+        <label for="paste" style="margin-top:16px">…vai ielīmējiet numurus (pa vienam rindā)</label>
+        <textarea id="paste" placeholder="SN123456&#10;SN123457"></textarea>
+        <div class="row" style="margin-top:10px"><button type="button" class="ghost" id="usePaste">Ielādēt ielīmētos</button></div>
+        <label class="chk"><input type="checkbox" id="optNorm" checked> Ignorēt atstarpes un lielos/mazos burtus</label>
+        <h2 style="margin-top:22px">Inventarizācija</h2>
+        <div class="row">
+          <button type="button" class="ghost" id="resetScans">Jauna inventarizācija (tas pats saraksts)</button>
+          <button type="button" class="ghost" id="resetAll">Notīrīt sarakstu un skenējumus</button>
+        </div>
+        <p class="hint">Iepriekšējās inventarizācijas skenējumi paliek Google tabulā kā vēsture.</p>
+      </div>
+      <p class="sub" id="adminNote" hidden>Sarakstu ielādēt un inventarizāciju sākt no jauna var tikai vadītājs — ievadiet vadītāja kodu sadaļā “Savienojums”.</p>
+    </div>
+    <div class="card">
+      <h2>2. Lejupielādēt atskaites</h2>
+      <p class="sub" style="margin-bottom:12px">Excel faili ar krāsām: <b style="color:var(--ok)">zaļš</b> — atrasts, <b style="color:var(--bad)">sarkans</b> — nav atrasts, <b style="color:var(--dup)">dzeltens</b> — cits (nav sarakstā vai atkārtots).</p>
+      <div class="row">
+        <button type="button" data-ex="full">Pilna atskaite</button>
+        <button type="button" class="ghost" data-ex="scans">Noskenētie</button>
+        <button type="button" class="ghost" data-ex="miss">Vēl nav atrasti</button>
+      </div>
+      <div class="row" style="margin-top:10px"><button type="button" class="ghost" id="copyBtn">Kopēt noskenētos</button><a class="btn ghost" id="sheetLink" target="_blank" rel="noopener" hidden>Atvērt Google tabulu</a></div>
+    </div>
+  </div>
+</div>
+
+<div class="band mgr">
+  <div class="card">
+    <h2>3. Savienojums ar Google tabulu</h2>
+    <form id="cfgForm" class="cols" autocomplete="off">
+      <div>
+        <label for="cApi">Tīmekļa lietotnes URL (Apps Script)</label>
+        <input type="url" id="cApi" placeholder="https://script.google.com/macros/s/…/exec">
+        <label for="cKey" style="margin-top:12px">Darbinieku kods</label>
+        <input type="text" id="cKey" spellcheck="false">
+        <label for="cAdmin" style="margin-top:12px">Vadītāja kods <span style="font-weight:400;color:var(--mute)">(tikai vadītāja ierīcē)</span></label>
+        <input type="password" id="cAdmin" spellcheck="false">
+        <div class="row" style="margin-top:12px"><button type="submit">Savienot</button><button type="button" class="ghost" id="cfgOff">Atvienot</button></div>
+        <p class="hint" id="cfgMsg"></p>
+      </div>
+      <div id="shareBox" hidden>
+        <label>Saite darbiniekiem</label>
+        <p class="hint" style="margin-top:0">Atveriet to telefonā vai HH ierīcē (vai noskenējiet QR kodu) — savienojums iestatīsies pats.</p>
+        <div class="linkbox" id="shareLink"></div>
+        <div class="row" style="margin-top:8px"><button type="button" class="ghost" id="copyLink">Kopēt saiti</button></div>
+        <div class="qr" id="qr"></div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal" id="modal"><div class="card"><h2 id="mTitle"></h2><p id="mText" class="sub"></p>
+  <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="ghost" id="mNo">Atcelt</button><button id="mYes">Jā</button></div></div></div>
+<div class="modal" id="whoModal"><form class="card" id="whoForm"><h2>Kas skenē?</h2>
+  <label for="whoIn">Darbinieka vārds</label><input type="text" id="whoIn" maxlength="40" placeholder="Piem. Jānis">
+  <p class="hint">Vārds tiek pievienots katram skenējumam atskaitē.</p>
+  <div class="row" style="margin-top:14px;justify-content:flex-end"><button type="submit">Saglabāt</button></div></form></div>
+<div class="toast" id="toast"></div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ls={get(k,d){try{const v=localStorage.getItem('inv3-'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('inv3-'+k,JSON.stringify(v))}catch(e){}}};
+
+/* link setup: ?s=<api>&k=<key>[&a=<admin>] */
+{const u=new URL(location.href),s=u.searchParams.get('s');
+  if(s){const c={api:s,key:u.searchParams.get('k')||'',admin:u.searchParams.get('a')||''};
+    if(JSON.stringify(c)!==JSON.stringify(ls.get('cfg',{})))for(const k of ['cache','remote','sync'])localStorage.removeItem('inv3-'+k);
+    ls.set('cfg',c);history.replaceState(null,'',u.pathname+u.hash)}}
+
+let cfg=ls.get('cfg',{api:'',key:'',admin:''});
+let cache=ls.get('cache',{meta:null,rows:[]});
+let remote=ls.get('remote',[]),pend=ls.get('pend',[]),mine=ls.get('mine',[]),sync=ls.get('sync',{since:0,run:'',delVer:-1});
+let who=ls.get('who',''),hh=ls.get('hh',false),sound=ls.get('sound',true);
+let online=false,keyErr=false,isAdmin=!cfg.api,sheetUrl='',polling=false,flushing=false,retryT=null,lastFull=0,tab='scans';
+let idx=new Map(),all=[],pendingFn=null;
+const run=()=>cache.meta?.run||'local';
+const norm=()=>cache.meta?.norm!==false;
+const nz=v=>{v=String(v??'').trim();return norm()?v.replace(/\s+/g,'').toUpperCase():v};
+const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
+const fmt=t=>{const d=new Date(t);return isNaN(d)?String(t||''):d.toLocaleDateString('lv-LV')+' '+d.toLocaleTimeString('lv-LV',{hour:'2-digit',minute:'2-digit',second:'2-digit'})};
+const cols=r=>cache.rows[r]?cache.rows[r].split('\t'):[];
+const sameRun=p=>p.run===run()||p.run==='local';
+
+function reindex(){idx=new Map();cache.rows.forEach((r,i)=>{const k=nz(r.split('\t')[0]);if(k&&!idx.has(k))idx.set(k,i)})}
+function merge(){const m=new Map();for(const s of remote)m.set(s.id,{...s});for(const p of pend)if(sameRun(p))m.set(p.id,{...p,pending:true});
+  all=[...m.values()].sort((a,b)=>a.t<b.t?-1:a.t>b.t?1:0);const seen=new Set();
+  for(const s of all){const k=nz(s.sn);s.k=k;s.st=seen.has(k)?'dup':(idx.has(k)?'ok':'bad');seen.add(k)}}
+
+function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display='none',3200)}
+function ask(title,text,fn){$('mTitle').textContent=title;$('mText').textContent=text;pendingFn=fn;$('modal').classList.add('on');$('mYes').focus()}
+$('mNo').onclick=()=>{$('modal').classList.remove('on');focusScan()};
+$('mYes').onclick=()=>{$('modal').classList.remove('on');pendingFn&&pendingFn();focusScan()};
+function askWho(){$('whoIn').value=who;$('whoModal').classList.add('on');$('whoIn').focus()}
+$('whoForm').addEventListener('submit',e=>{e.preventDefault();who=$('whoIn').value.trim().slice(0,40);ls.set('who',who);$('whoModal').classList.remove('on');refresh();focusScan()});
+$('whoChip').onclick=askWho;
+const modalOpen=()=>$('modal').classList.contains('on')||$('whoModal').classList.contains('on');
+function focusScan(){if(!modalOpen())$('scan').focus({preventScroll:true})}
+
+let ac=null;
+function beep(kind){if(sound){try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain();o.connect(g);g.connect(ac.destination);
+  o.type=kind==='ok'?'sine':'square';o.frequency.value={ok:1200,bad:220,dup:600}[kind];g.gain.value=.15;o.start();o.stop(ac.currentTime+{ok:.12,bad:.45,dup:.25}[kind])}catch(e){}}
+  try{navigator.vibrate&&navigator.vibrate(kind==='ok'?60:[200,80,200])}catch(e){}}
+
+const ITEM_HEAD=/^item$/i;
+const SERIAL_HEAD=/^(serial\s*(number|no\.?|nr\.?|#)|s\/n|s[eē]rijas\s*(numurs|nr\.?))$/i;
+const mi=()=>(cache.meta?.headers||[]).findIndex((h,i)=>i>0&&ITEM_HEAD.test(String(h).trim()));
+const model=i=>{const j=mi();return i==null||j<0?'':(cols(i)[j]||'')};
+function extra(i){if(i==null)return '';const c=cols(i),H=cache.meta?.headers||[],m=mi();
+  return [model(i)?'Modelis: '+model(i):'',...H.map((h,j)=>j>0&&j!==m&&c[j]&&h?h+': '+c[j]:'')].filter(Boolean).slice(0,4).join(' · ')}
+const lbl={ok:'Ir sarakstā',bad:'Nav sarakstā',dup:'Atkārtots skenējums'};
+
+/* ---------- scanning ---------- */
+function doScan(raw){
+  const sn=String(raw||'').trim().slice(0,200);if(!sn)return;
+  const k=nz(sn),prev=all.find(s=>s.k===k),st=prev?'dup':(idx.has(k)?'ok':'bad');
+  const rec={id:uid(),run:run(),sn,t:new Date().toISOString(),who:who||'—',status:lbl[st],model:model(idx.get(k))};
+  pend.push(rec);mine.push(rec.id);mine=mine.slice(-300);ls.set('pend',pend);ls.set('mine',mine);
+  const v=$('verdict');v.className='verdict '+st;void v.offsetWidth;v.classList.add('flash');
+  $('vBig').textContent={ok:'✓ IR SARAKSTĀ',bad:'✗ NAV SARAKSTĀ',dup:'! JAU NOSKENĒTS'}[st];
+  $('vSn').textContent=sn;
+  $('vInfo').textContent=st==='dup'?'Pirmoreiz noskenēja '+(prev.who||'—')+' '+fmt(prev.t)+(idx.has(k)?' · ir sarakstā':' · nav sarakstā')
+    :st==='ok'?(extra(idx.get(k))||'Atrasts sarakstā'):(cache.rows.length?'Šis numurs nav ielādētajā sarakstā':'Saraksts vēl nav ielādēts');
+  beep(st);refresh();flush();
+}
+$('scanForm').addEventListener('submit',e=>{e.preventDefault();doScan($('scan').value);$('scan').value='';$('scan').focus({preventScroll:true})});
+$('scan').addEventListener('keydown',e=>{if(e.key==='Tab'&&$('scan').value.trim()){e.preventDefault();doScan($('scan').value);$('scan').value=''}});
+document.addEventListener('keydown',e=>{const a=document.activeElement;if(modalOpen())return;
+  if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!/INPUT|TEXTAREA|SELECT/.test(a?.tagName||''))$('scan').focus({preventScroll:true})});
+
+/* ---------- live camera ---------- */
+let camStream=null,camT=null,zx=null,lastCode='',lastAt=0;
+function hit(t){const now=Date.now();if(!t||(t===lastCode&&now-lastAt<3000))return;lastCode=t;lastAt=now;doScan(t)}
+async function camOpen(){const v=$('camVid');$('camBox').hidden=false;$('camBtn').textContent='Izslēgt kameru';
+  try{
+    if('BarcodeDetector' in window){const det=new BarcodeDetector();
+      camStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
+      v.srcObject=camStream;await v.play();
+      const loop=async()=>{if(!camStream)return;try{if(v.readyState>=2){const r=await det.detect(v);if(r.length)hit(r[0].rawValue)}}catch(e){}camT=setTimeout(loop,120)};loop();
+    }else if(window.ZXing){zx=new ZXing.BrowserMultiFormatReader();
+      await zx.decodeFromConstraints({video:{facingMode:{ideal:'environment'}}},v,res=>{if(res)hit(res.getText())});
+    }else throw new Error('no decoder');
+    $('camBox').scrollIntoView({block:'nearest',behavior:'smooth'});
+  }catch(e){camClose();toast('Kameru neizdevās atvērt — atļaujiet piekļuvi kamerai pārlūka iestatījumos vai izmantojiet “Skenēt no foto”')}}
+function camClose(){clearTimeout(camT);if(camStream){camStream.getTracks().forEach(t=>t.stop());camStream=null}
+  if(zx){try{zx.reset()}catch(e){}zx=null}$('camVid').srcObject=null;$('camBox').hidden=true;$('camBtn').textContent='Skenēt ar kameru'}
+$('camBtn').onclick=()=>{camStream||zx?camClose():camOpen()};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&(camStream||zx))camClose()});
+
+async function decodeFile(file){const bmp=await createImageBitmap(file),s=Math.min(1,1600/Math.max(bmp.width,bmp.height));
+  const c=document.createElement('canvas');c.width=Math.round(bmp.width*s);c.height=Math.round(bmp.height*s);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  if('BarcodeDetector' in window){try{const r=await new BarcodeDetector().detect(bmp);if(r.length)return r[0].rawValue}catch(e){}}
+  if(window.ZXing){try{const h=new Map();h.set(ZXing.DecodeHintType.TRY_HARDER,true);return (await new ZXing.BrowserMultiFormatReader(h).decodeFromImageUrl(c.toDataURL('image/jpeg',.9))).getText()}catch(e){}}
+  return null}
+$('camFile').addEventListener('change',async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;toast('Nolasa svītrkodu…');
+  try{const t=await decodeFile(f);if(t){$('toast').style.display='none';doScan(t)}else toast('Svītrkodu neizdevās nolasīt — fotografējiet tuvāk un labā gaismā')}catch(err){toast('Neizdevās atvērt attēlu')}});
+
+/* ---------- Google Sheets sync ---------- */
+async function call(action,extra={}){if(!cfg.api)throw {code:'nocfg'};
+  const r=await fetch(cfg.api,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,key:cfg.key,admin:cfg.admin,...extra})});
+  let j;try{j=await r.json()}catch(e){throw {code:'net'}}
+  if(!j||!j.ok){if(j?.error==='key')keyErr=true;throw {code:j?.error||'server',message:j?.message}}keyErr=false;return j}
+function applyList(l,meta){const H=(l.headers||[]).map(v=>String(v??''));let c=H.findIndex(h=>SERIAL_HEAD.test(h.replace(/\s+/g,' ').trim()));if(c<0)c=0;
+  const ic=H.findIndex((h,i)=>i!==c&&ITEM_HEAD.test(h.trim())),w=Math.max(H.length,1);
+  const order=[c,...(ic>=0?[ic]:[]),...Array.from({length:w},(_,i)=>i).filter(i=>i!==c&&i!==ic)];
+  const rows=(l.rows||[]).map(r=>order.map(i=>String(r[i]??'').replace(/[\t\r\n]+/g,' ').trim()).join('\t')).filter(r=>r.split('\t')[0]);
+  cache={meta:{...meta,headers:order.map(i=>H[i]??'')},rows};ls.set('cache',cache);reindex()}
+async function poll(force){if(!cfg.api||polling)return;polling=true;
+  try{let full=force||Date.now()-lastFull>300000;
+    let j=await call('state',{since:full?0:sync.since});
+    if(!full&&(j.meta.run!==sync.run||j.delVer!==sync.delVer||j.reset)){full=true;j=await call('state',{since:0})}
+    if(j.meta.at!==cache.meta?.at||!cache.meta)applyList(await call('list'),j.meta);
+    else{cache.meta={...cache.meta,...j.meta,headers:cache.meta.headers};ls.set('cache',cache);reindex()}
+    if(full){remote=[];lastFull=Date.now()}
+    const ids=new Set(remote.map(s=>s.id));
+    for(const r of j.scans||[]){const id=String(r[0]);if(!ids.has(id)){remote.push({id,sn:String(r[1]??''),t:String(r[2]??''),who:String(r[3]??'')});ids.add(id)}}
+    sync={since:j.total,run:j.meta.run,delVer:j.delVer};ls.set('sync',sync);ls.set('remote',remote);
+    const before=pend.length;pend=pend.filter(sameRun);if(pend.length!==before)ls.set('pend',pend);
+    online=true}
+  catch(e){online=false}
+  finally{polling=false;refresh()}}
+async function flush(){if(!cfg.api||flushing||!pend.length)return;flushing=true;clearTimeout(retryT);let again=false;
+  try{const batch=pend.slice(0,200);
+    await call('scan',{scans:batch.map(p=>({id:p.id,run:p.run,sn:p.sn,t:p.t,tl:fmt(p.t),who:p.who,model:p.model||'',status:p.status||''}))});
+    const ids=new Set(batch.map(p=>p.id));pend=pend.filter(p=>!ids.has(p.id));ls.set('pend',pend);
+    for(const p of batch)if(sameRun(p)&&!remote.some(s=>s.id===p.id))remote.push({id:p.id,sn:p.sn,t:p.t,who:p.who});
+    ls.set('remote',remote);online=true;again=pend.length>0}
+  catch(e){online=false;retryT=setTimeout(flush,8000)}
+  finally{flushing=false;refresh();if(again)flush()}}
+setInterval(()=>{if(!document.hidden){flush();poll()}},10000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){flush();poll()}});
+addEventListener('online',()=>{flush();poll()});
+
+function syncLine(){const n=pend.length;let t,c='';
+  if(!cfg.api)t='Tikai šajā ierīcē';
+  else if(keyErr){t='Nepareizs kods';c='err'}
+  else if(n){t=n+' gaida nosūtīšanu';c='wait'}
+  else if(online){t='Sinhronizēts';c='on'}
+  else t='Savienojas…';
+  for(const s of ['','2']){$('syncTxt'+s).textContent=t;$('syncDot'+s).className='dot '+c}
+  $('cfgBanner').hidden=!!cfg.api}
+
+/* ---------- render ---------- */
+function stats(){const okKeys=new Set(),bad=new Set();for(const s of all){if(idx.has(s.k))okKeys.add(s.k);else bad.add(s.k)}
+  const total=idx.size,ok=okKeys.size;return {total,ok,bad:bad.size,miss:total-ok,okKeys,pct:total?Math.round(ok/total*1000)/10:0}}
+const pill=s=>`<span class="pill ${s}">${{ok:'Ir sarakstā',bad:'Nav sarakstā',dup:'Atkārtots',miss:'Nav atrasts'}[s]}</span>`;
+function refresh(){merge();const st=stats();syncLine();
+  $('whoChip').textContent='Darbinieks: '+(who||'—');
+  $('mProg').textContent=st.total?`${st.ok} / ${st.total} atrasti`:`${all.length} noskenēti`;
+  $('sTotal').textContent=st.total;$('sOk').textContent=st.ok;$('sBad').textContent=st.bad;$('sMiss').textContent=st.miss;
+  $('sProg').textContent=String(st.pct).replace('.',',')+' %';$('barFill').style.width=$('barFill2').style.width=st.pct+'%';
+  $('srcLine').textContent=cache.rows.length?`Saraksts: ${cache.meta?.src||'—'} — ${st.total} unikāli sērijas numuri. Skenējumi kopā: ${all.length}.`:'Saraksts nav ielādēts — ielādējiet to sadaļā “Ielādēt sarakstu”.';
+  const ids=new Set(all.map(s=>s.id));$('undoBtn').disabled=!mine.some(id=>ids.has(id));
+  $('optNorm').checked=norm();$('adminOnly').hidden=!isAdmin;$('adminNote').hidden=isAdmin;
+  if(sheetUrl&&/^https:\/\/docs\.google\.com\//.test(sheetUrl)){$('sheetLink').href=sheetUrl;$('sheetLink').hidden=false}
+  const by={};for(const s of all)by[s.who||'—']=(by[s.who||'—']||0)+1;
+  $('workers').textContent=Object.keys(by).length?'Skenējumi pa darbiniekiem: '+Object.entries(by).sort((a,b)=>b[1]-a[1]).map(([w,n])=>w+' '+n).join(' · '):'';
+  $('recent').innerHTML=all.slice(-10).reverse().map(s=>{const md=model(idx.get(s.k));return `<li><div><b>${esc(s.sn)}</b><small>${md?esc(md)+' · ':''}${esc(fmt(s.t))} · ${esc(s.who)}${s.pending?'<span class="pend">gaida</span>':''}</small></div>${pill(s.st)}</li>`}).join('')||'<li class="empty">Vēl nav skenējumu.</li>';
+  if(document.body.classList.contains('m'))return;
+  const q=nz($('q').value),m=v=>!q||nz(v).includes(q),H=cache.meta?.headers||[];let html='';
+  if(tab==='scans'||tab==='bad'){const rows=all.map((s,i)=>({s,i})).filter(o=>(tab==='scans'||o.s.st==='bad')&&(m(o.s.sn)||m(o.s.who))).reverse();
+    html='<thead><tr><th>Nr.</th><th>Sērijas Nr.</th><th>Modelis</th><th>Statuss</th><th>Laiks</th><th>Darbinieks</th><th></th></tr></thead><tbody>'+
+      rows.slice(0,500).map(({s,i})=>`<tr><td class="num">${i+1}</td><td><b>${esc(s.sn)}</b>${s.pending?'<span class="pend">gaida</span>':''}</td><td>${esc(model(idx.get(s.k)))}</td><td>${pill(s.st)}</td><td class="t">${esc(fmt(s.t))}</td><td>${esc(s.who)}</td><td><button class="x" data-del="${esc(s.id)}">Dzēst</button></td></tr>`).join('')+'</tbody>';
+    if(!rows.length)html='<tbody><tr><td class="empty">'+(all.length?'Nekas neatbilst.':'Vēl nav neviena skenējuma.')+'</td></tr></tbody>';
+  }else{const rows=[];idx.forEach((i,k)=>{const c=cols(i);if((tab==='list'||!st.okKeys.has(k))&&c.some(v=>m(v)))rows.push({k,c})});
+    html=`<thead><tr><th>Sērijas Nr.</th><th>Statuss</th>${H.slice(1).map(h=>'<th>'+esc(ITEM_HEAD.test(h.trim())?'Modelis':h||'—')+'</th>').join('')}</tr></thead><tbody>`+
+      rows.slice(0,1000).map(r=>`<tr><td><b>${esc(r.c[0])}</b></td><td>${pill(st.okKeys.has(r.k)?'ok':'miss')}</td>${H.slice(1).map((h,j)=>'<td>'+esc(r.c[j+1])+'</td>').join('')}</tr>`).join('')+'</tbody>';
+    if(!rows.length)html='<tbody><tr><td class="empty">'+(cache.rows.length?(tab==='miss'?'Visi saraksta numuri ir atrasti.':'Nekas neatbilst.'):'Saraksts nav ielādēts.')+'</td></tr></tbody>';
+    else if(rows.length>1000)html+='<tbody><tr><td class="empty">Rādīti pirmie 1000 no '+rows.length+'. Izmantojiet meklēšanu.</td></tr></tbody>'}
+  $('tbl').innerHTML=html}
+
+async function delScan(id){const pi=pend.findIndex(p=>p.id===id);
+  if(pi>=0){pend.splice(pi,1);ls.set('pend',pend);refresh();return true}
+  if(!cfg.api){remote=remote.filter(s=>s.id!==id);ls.set('remote',remote);refresh();return true}
+  try{const j=await call('del',{id});remote=remote.filter(s=>s.id!==id);sync.delVer=j.delVer;ls.set('sync',sync);ls.set('remote',remote);refresh();return true}
+  catch(e){toast('Neizdevās dzēst — pārbaudiet savienojumu');return false}}
+$('tbl').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(!b)return;const s=all.find(x=>x.id===b.dataset.del);if(!s)return;
+  ask('Dzēst skenējumu?',s.sn+' · '+fmt(s.t)+' · '+s.who,()=>delScan(s.id))});
+$('undoBtn').onclick=async()=>{const ids=new Set(all.map(s=>s.id));const id=[...mine].reverse().find(x=>ids.has(x));if(!id)return;
+  const s=all.find(x=>x.id===id);if(await delScan(id)){mine=mine.filter(x=>x!==id);ls.set('mine',mine);toast('Atsaukts: '+s.sn);refresh()}$('scan').focus({preventScroll:true})};
+$('tabs').addEventListener('click',e=>{const b=e.target.closest('[data-t]');if(!b)return;tab=b.dataset.t;for(const x of $('tabs').children)x.setAttribute('aria-selected',x===b);refresh()});
+$('q').addEventListener('input',refresh);
+
+/* ---------- import (manager) ---------- */
+let grid=null,fname='';
+async function setList(rows,headers,src){
+  const clean=rows.map(r=>r.map(v=>String(v??'').replace(/[\t\r\n]+/g,' ').trim()));
+  if(!cfg.api){cache={meta:{run:run(),src,headers,at:Date.now(),norm:norm()},rows:clean.map(r=>r.join('\t'))};ls.set('cache',cache);reindex();refresh();toast(`Ielādēti ${idx.size} unikāli numuri`);return}
+  toast('Saglabā sarakstu Google tabulā…');
+  try{await call('setList',{headers,rows:clean,src});await poll(true);toast(`Ielādēti ${idx.size} unikāli numuri — redzami visās ierīcēs`)}
+  catch(e){toast(e.code==='admin'?'Sarakstu var ielādēt tikai ar vadītāja kodu':'Neizdevās saglabāt — pārbaudiet savienojumu')}}
+function parseText(t){const lines=t.replace(/^﻿/,'').split(/\r?\n/).filter(l=>l.trim());
+  const d=[';','\t',','].map(c=>[c,lines.slice(0,20).reduce((a,l)=>a+(l.split(c).length-1),0)]).sort((a,b)=>b[1]-a[1])[0];
+  return lines.map(l=>d[1]?l.split(d[0]).map(v=>v.replace(/^"|"$/g,'').trim()):[l.trim()])}
+function findSerial(g){for(let r=0;r<Math.min(g.length,30);r++){const row=g[r]||[];for(let c=0;c<row.length;c++)if(SERIAL_HEAD.test(String(row[c]??'').replace(/\s+/g,' ').trim()))return {r,c}}return null}
+function showPicker(g,why){grid=g;const w=Math.max(1,...g.slice(0,50).map(r=>r.length));if(w<=1){buildFromGrid(0,-1);return}
+  $('col').innerHTML=Array.from({length:w},(_,i)=>`<option value="${i}">${esc(String(g[0]?.[i]??'')||'Kolonna '+(i+1))} — piem. ${esc(g[1]?.[i]??'')}</option>`).join('');
+  $('hasHead').checked=true;$('colPick').hidden=false;$('col').focus();if(why)toast(why)}
+function buildFromGrid(c,hr){const body=grid.slice(hr+1),w=Math.max(1,...grid.map(r=>r.length));
+  const ic=hr>=0?(grid[hr]||[]).findIndex((v,i)=>i!==c&&ITEM_HEAD.test(String(v??'').trim())):-1;
+  const order=[c,...(ic>=0?[ic]:[]),...Array.from({length:w},(_,i)=>i).filter(i=>i!==c&&i!==ic)];
+  const headers=hr>=0?order.map(i=>String(grid[hr][i]??'')):['Serial Number'];
+  const rows=body.map(r=>hr>=0?order.map(i=>r[i]):[r[c]]).filter(r=>{const v=String(r[0]??'').trim();return v&&!SERIAL_HEAD.test(v)});
+  $('colPick').hidden=true;setList(rows,headers,fname)}
+function useGrid(g){const f=findSerial(g);if(f){grid=g;buildFromGrid(f.c,f.r);return true}return false}
+$('useCol').onclick=()=>buildFromGrid(+$('col').value,$('hasHead').checked?0:-1);
+$('file').addEventListener('change',async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;fname=f.name;
+  try{if(/\.xls[xmb]?$/i.test(f.name)){if(!window.XLSX){toast('Excel lasītājs nav ielādēts — pārbaudiet internetu');return}
+      const wb=XLSX.read(await f.arrayBuffer(),{type:'array'});let first=null;
+      for(const n of wb.SheetNames){const g=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:false,defval:''}).filter(r=>r.some(v=>String(v).trim()));
+        first=first||g;if(useGrid(g)){if(wb.SheetNames.length>1)fname=f.name+' · '+n;return}}
+      showPicker(first||[],'Kolonna “Serial Number” netika atrasta — izvēlieties kolonnu');
+    }else{const g=parseText(await f.text());if(!useGrid(g))showPicker(g,'Kolonna “Serial Number” netika atrasta — izvēlieties kolonnu')}}
+  catch(err){toast('Neizdevās nolasīt failu')}});
+$('usePaste').onclick=()=>{const t=$('paste').value;if(!t.trim()){toast('Nav ko ielādēt');return}fname='ielīmēts saraksts';$('paste').value='';const g=parseText(t);
+  if(!useGrid(g)){grid=g;if(Math.max(...g.map(r=>r.length))>1)showPicker(g);else buildFromGrid(0,-1)}};
+$('optNorm').onchange=async e=>{const v=e.target.checked;
+  if(!cfg.api){cache.meta={...(cache.meta||{run:run(),src:'',headers:[],at:Date.now()}),norm:v};ls.set('cache',cache);reindex();refresh();return}
+  try{await call('norm',{norm:v});await poll()}catch(err){e.target.checked=!v;toast('Iestatījumu var mainīt tikai vadītājs')}};
+
+/* ---------- reset ---------- */
+async function newRun(clearList){
+  if(!cfg.api){pend=pend.filter(p=>!sameRun(p));remote=[];ls.set('pend',pend);ls.set('remote',[]);
+    cache={meta:{...(cache.meta||{}),run:'l'+Date.now().toString(36),...(clearList?{src:'',headers:[]}:{})},rows:clearList?[]:cache.rows};ls.set('cache',cache);reindex();refresh();return}
+  try{await call('reset',{clearList});pend=pend.filter(p=>p.run!==run()&&p.run!=='local');ls.set('pend',pend);await poll(true);toast('Sākta jauna inventarizācija')}
+  catch(e){toast(e.code==='admin'?'To var darīt tikai ar vadītāja kodu':'Neizdevās — pārbaudiet savienojumu')}}
+$('resetScans').onclick=()=>ask('Sākt jaunu inventarizāciju?','Saraksts paliks. Skenējumi pazudīs no ierīcēm, bet paliks Google tabulā kā vēsture. Vispirms lejupielādējiet atskaiti.',()=>newRun(false));
+$('resetAll').onclick=()=>ask('Notīrīt sarakstu un skenējumus?','Saraksts tiks dzēsts, skenējumi pazudīs no ierīcēm (Google tabulā paliks vēsture).',()=>newRun(true));
+
+/* ---------- export ---------- */
+/* minimal .xlsx writer: stored zip + styled cells. Styles: 0 normal, 1 header, 2 green, 3 red, 4 yellow, 5 bold */
+const CRC=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+const crc32=b=>{let c=0xFFFFFFFF;for(let i=0;i<b.length;i++)c=CRC[(c^b[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0};
+function zip(files){const enc=new TextEncoder(),parts=[],cd=[];let off=0;
+  for(const [name,str] of files){const n=enc.encode(name),d=enc.encode(str),crc=crc32(d);
+    const h=new DataView(new ArrayBuffer(30));h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(6,0x0800,true);h.setUint16(12,33,true);h.setUint32(14,crc,true);h.setUint32(18,d.length,true);h.setUint32(22,d.length,true);h.setUint16(26,n.length,true);
+    parts.push(new Uint8Array(h.buffer),n,d);
+    const c=new DataView(new ArrayBuffer(46));c.setUint32(0,0x02014b50,true);c.setUint16(4,20,true);c.setUint16(6,20,true);c.setUint16(8,0x0800,true);c.setUint16(14,33,true);c.setUint32(16,crc,true);c.setUint32(20,d.length,true);c.setUint32(24,d.length,true);c.setUint16(28,n.length,true);c.setUint32(42,off,true);
+    cd.push(new Uint8Array(c.buffer),n);off+=30+n.length+d.length}
+  const size=cd.reduce((a,b)=>a+b.length,0),e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,size,true);e.setUint32(16,off,true);
+  return new Blob([...parts,...cd,new Uint8Array(e.buffer)])}
+const xe=s=>String(s??'').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g,'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const colL=i=>{let s='';i++;while(i){const m=(i-1)%26;s=String.fromCharCode(65+m)+s;i=(i-m-1)/26}return s};
+const NS='http://schemas.openxmlformats.org/spreadsheetml/2006/main',XH='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+function xlsx(sheets){const files=[],names=[];
+  sheets.forEach((sh,si)=>{const w=Math.max(1,...sh.rows.map(r=>r.length)),n=sh.rows.length;
+    const wd=Array.from({length:w},(_,c)=>Math.min(50,Math.max(9,...sh.rows.slice(0,800).map(r=>String(r[c]??'').length+2))));
+    const body=sh.rows.map((r,ri)=>{const s=sh.st[ri]||0,cells=[];for(let ci=0;ci<(s>1&&s<5?w:r.length);ci++){const v=r[ci]??'',ref=colL(ci)+(ri+1);
+        cells.push(typeof v==='number'?`<c r="${ref}" s="${s}"><v>${v}</v></c>`:`<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${xe(v)}</t></is></c>`)}
+      return `<row r="${ri+1}">${cells.join('')}</row>`}).join('');
+    const af=sh.filter?`A1:${colL(w-1)}${sh.filter}`:'';
+    names.push({name:sh.name.slice(0,31),af,abs:af&&`$A$1:$${colL(w-1)}$${sh.filter}`});
+    files.push([`xl/worksheets/sheet${si+1}.xml`,`${XH}<worksheet xmlns="${NS}"><sheetViews><sheetView workbookViewId="0"${si?'':' tabSelected="1"'}><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${wd.map((x,i)=>`<col min="${i+1}" max="${i+1}" width="${x}" customWidth="1"/>`).join('')}</cols><sheetData>${body}</sheetData>${af?`<autoFilter ref="${af}"/>`:''}</worksheet>`])});
+  const dn=names.map((s,i)=>s.af?`<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xe(s.name.replace(/'/g,"''"))}'!${s.abs}</definedName>`:'').join('');
+  const font=(x='')=>`<font>${x}<sz val="11"/><name val="Calibri"/></font>`,fill=c=>`<fill><patternFill patternType="solid"><fgColor rgb="FF${c}"/><bgColor indexed="64"/></patternFill></fill>`;
+  const xf=(f,fl)=>`<xf numFmtId="0" fontId="${f}" fillId="${fl}" borderId="0" xfId="0" applyFont="1" applyFill="1"/>`;
+  files.push(['xl/styles.xml',`${XH}<styleSheet xmlns="${NS}"><fonts count="5">${font()}${font('<b/>')}${font('<color rgb="FF006100"/>')}${font('<color rgb="FF9C0006"/>')}${font('<color rgb="FF9C5700"/>')}</fonts><fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fill('D9D9D9')}${fill('C6EFCE')}${fill('FFC7CE')}${fill('FFEB9C')}</fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${xf(1,2)}${xf(2,3)}${xf(3,4)}${xf(4,5)}${xf(1,0)}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`]);
+  files.push(['xl/workbook.xml',`${XH}<workbook xmlns="${NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((s,i)=>`<sheet name="${xe(s.name)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')}</sheets>${dn?`<definedNames>${dn}</definedNames>`:''}</workbook>`]);
+  const R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  files.push(['xl/_rels/workbook.xml.rels',`${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${names.map((s,i)=>`<Relationship Id="rId${i+1}" Type="${R}/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')}<Relationship Id="rId${names.length+1}" Type="${R}/styles" Target="styles.xml"/></Relationships>`]);
+  files.push(['_rels/.rels',`${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="xl/workbook.xml"/></Relationships>`]);
+  files.push(['[Content_Types].xml',`${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${names.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`]);
+  return zip(files.reverse())}
+
+const STY={ok:2,bad:4,dup:4};
+function build(kind){const st=stats(),m=mi(),HJ=(cache.meta?.headers||[]).map((h,j)=>j).filter(j=>j>0&&j!==m),H=HJ.map(j=>cache.meta.headers[j]);
+  const ex=i=>{const c=i==null?[]:cols(i);return HJ.map(j=>c[j]??'')},md=i=>model(i);
+  const sheet=(name,head)=>({name,rows:[head],st:[1]}),add=(sh,r,s)=>{sh.rows.push(r);sh.st.push(s)},done=sh=>(sh.filter=sh.rows.length,sh);
+  if(kind==='scans'){const sh=sheet('Noskenētie',['Nr.','Sērijas Nr.','Modelis','Statuss','Datums un laiks','Darbinieks',...H]);
+    all.forEach((s,i)=>add(sh,[i+1,s.sn,md(idx.get(s.k)),lbl[s.st],fmt(s.t),s.who,...ex(idx.get(s.k))],STY[s.st]));return [done(sh)]}
+  if(kind==='miss'){const sh=sheet('Nav atrasti',['Sērijas Nr.','Modelis','Statuss',...H]);
+    idx.forEach((i,k)=>{if(!st.okKeys.has(k))add(sh,[cols(i)[0],md(i),'Nav atrasts',...ex(i)],3)});return [done(sh)]}
+  const first=new Map(),cnt={};for(const s of all){if(!first.has(s.k))first.set(s.k,s);cnt[s.k]=(cnt[s.k]||0)+1}
+  const sh=sheet('Atskaite',['Sērijas Nr.','Modelis','Statuss','Pirmoreiz noskenēts','Darbinieks','Skenējumu skaits',...H]);
+  idx.forEach((i,k)=>{const f=first.get(k);add(sh,[cols(i)[0],md(i),f?'Atrasts':'Nav atrasts',f?fmt(f.t):'',f?f.who:'',cnt[k]||0,...ex(i)],f?2:3)});
+  first.forEach((f,k)=>{if(!idx.has(k))add(sh,[f.sn,'','Nav sarakstā',fmt(f.t),f.who,cnt[k],...H.map(()=>'')],4)});
+  const sm=sheet('Pa modeļiem',['Modelis','Sarakstā','Atrasti','Nav atrasti','Izpilde %']);
+  const by=new Map();idx.forEach((i,k)=>{const n=md(i)||'(nav norādīts)',r=by.get(n)||[0,0];r[0]++;if(st.okKeys.has(k))r[1]++;by.set(n,r)});
+  [...by].sort((a,b)=>a[0].localeCompare(b[0],'lv')).forEach(([n,[t,f]])=>add(sm,[n,t,f,t-f,Math.round(f/t*1000)/10],f===t?2:f===0?3:4));
+  done(sm);add(sm,['Kopā',st.total,st.ok,st.miss,st.pct],5);add(sm,['Nav sarakstā (lieki)',st.bad],5);
+  return [done(sh),sm]}
+const stamp=()=>new Date().toISOString().slice(0,16).replace('T','_').replace(':','-');
+const names={scans:'noskeneti',miss:'nav_atrasti',full:'inventarizacijas_atskaite'};
+function saveFile(name,blob){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),5000)}
+document.querySelectorAll('[data-ex]').forEach(b=>b.addEventListener('click',()=>{const k=b.dataset.ex;
+  try{saveFile(`${names[k]}_${stamp()}.xlsx`,xlsx(build(k)))}catch(e){toast('Neizdevās izveidot failu')}}));
+$('copyBtn').onclick=async()=>{const t='Sērijas Nr.\tModelis\tStatuss\tLaiks\tDarbinieks\n'+all.map(s=>[s.sn,model(idx.get(s.k)),lbl[s.st],fmt(s.t),s.who].join('\t')).join('\n');
+  try{await navigator.clipboard.writeText(t);toast('Nokopēts — ielīmējiet Excel')}catch(e){toast('Kopēšana neizdevās')}};
+
+/* ---------- connection ---------- */
+const pageUrl=()=>location.origin+location.pathname;
+function showShare(){const ok=cfg.api&&cfg.key&&!keyErr;$('shareBox').hidden=!ok;if(!ok)return;
+  const link=pageUrl()+'?s='+encodeURIComponent(cfg.api)+'&k='+encodeURIComponent(cfg.key)+'#skenet';
+  $('shareLink').textContent=link;$('qr').innerHTML='';
+  if(window.QRCode){try{new QRCode($('qr'),{text:link,width:200,height:200,correctLevel:QRCode.CorrectLevel.M})}catch(e){}}}
+$('copyLink').onclick=async()=>{try{await navigator.clipboard.writeText($('shareLink').textContent);toast('Saite nokopēta')}catch(e){toast('Kopēšana neizdevās')}};
+async function connect(){
+  if(!cfg.api){isAdmin=true;$('cfgMsg').textContent='Nav savienojuma — dati glabājas tikai šajā ierīcē.';showShare();refresh();return}
+  $('cfgMsg').textContent='Pārbauda savienojumu…';
+  try{const j=await call('ping');isAdmin=!!j.admin;sheetUrl=j.sheet||'';
+    $('cfgMsg').textContent=isAdmin?'Savienots kā vadītājs.':'Savienots kā darbinieks.';
+    await flush();await poll(true)}
+  catch(e){isAdmin=false;$('cfgMsg').textContent=e.code==='key'?'Nepareizs kods — pārbaudiet lapu “Iestatījumi” Google tabulā.':'Nevar sasniegt serveri — pārbaudiet URL un internetu. Skenējumi tiek saglabāti ierīcē.'}
+  showShare();refresh()}
+$('cApi').value=cfg.api;$('cKey').value=cfg.key;$('cAdmin').value=cfg.admin;
+$('cfgForm').addEventListener('submit',e=>{e.preventDefault();const api=$('cApi').value.trim();
+  if(api&&!/^https:\/\/script\.google(usercontent)?\.com\//.test(api)){$('cfgMsg').textContent='URL jāsākas ar https://script.google.com/…';return}
+  const c={api,key:$('cKey').value.trim(),admin:$('cAdmin').value.trim()};
+  if(c.api!==cfg.api){cache={meta:null,rows:[]};remote=[];sync={since:0,run:'',delVer:-1};for(const k of ['cache','remote','sync'])localStorage.removeItem('inv3-'+k);reindex()}
+  cfg=c;ls.set('cfg',cfg);connect()});
+$('cfgOff').onclick=()=>ask('Atvienot no Google tabulas?','Šī ierīce pārstās sinhronizēt. Dati tabulā paliks.',()=>{cfg={api:'',key:'',admin:''};ls.set('cfg',cfg);$('cApi').value=$('cKey').value=$('cAdmin').value='';online=false;connect()});
+
+/* ---------- options + view ---------- */
+function applyHH(){$('scan').setAttribute('inputmode',hh?'none':'text');$('optHH').checked=hh}
+$('optHH').onchange=e=>{hh=e.target.checked;ls.set('hh',hh);applyHH();$('scan').blur();$('scan').focus({preventScroll:true})};
+$('optSound').checked=sound;$('optSound').onchange=e=>{sound=e.target.checked;ls.set('sound',sound)};
+function view(){const h=location.hash,m=h==='#skenet'||(h!=='#vaditajs'&&innerWidth<600);
+  document.body.classList.toggle('m',m);$('toMgr').style.display=m?'inline-flex':'none';if(!m)camClose();refresh();
+  if(m&&!who)askWho();else if(m||!h)$('scan').focus({preventScroll:true})}
+addEventListener('hashchange',view);
+$('cfgLink').onclick=()=>setTimeout(()=>$('cApi').scrollIntoView({block:'center'}),50);
+
+applyHH();reindex();view();connect();
+}
+</script>
+</body>
+</html>
