@@ -1,0 +1,109 @@
+rules_version = '2';
+// Cooler inventory — Firestore security rules.
+// Roles: admin (everything), country (all warehouses of one country),
+// manager (one warehouse), worker (scan in one warehouse).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function authed() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active() { return authed() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && me().active == true; }
+    function role() { return me().role; }
+    function isAdmin() { return active() && role() == 'admin'; }
+    function whCountry(w) { return get(/databases/$(database)/documents/warehouses/$(w)).data.country; }
+    function inMyWh(w) { return active() && me().warehouse == w; }
+    function canManage(w) {
+      return active() && (
+        (role() == 'manager' && me().warehouse == w) ||
+        role() == 'admin' ||
+        (role() == 'country' && whCountry(w) == me().country));
+    }
+    function canSee(w) { return inMyWh(w) || canManage(w); }
+
+    // Who may create / edit a user profile with these values
+    function validProfile(d) {
+      return d.keys().hasAll(['username', 'name', 'role', 'country', 'warehouse', 'active'])
+        && d.role in ['admin', 'country', 'manager', 'worker']
+        && d.country in ['', 'LV', 'EE', 'LT']
+        && d.active is bool
+        && (d.role == 'admin' || d.country != '')
+        && (d.role in ['admin', 'country'] || (d.warehouse != '' && whCountry(d.warehouse) == d.country));
+    }
+    function mayHandle(d) {
+      return validProfile(d) && (
+        isAdmin() ||
+        (active() && role() == 'country' && d.country == me().country && d.role in ['manager', 'worker']) ||
+        (active() && role() == 'manager' && d.warehouse == me().warehouse && d.role == 'worker'));
+    }
+    function bootstrapping() {
+      return authed() && !exists(/databases/$(database)/documents/config/admin)
+        && getAfter(/databases/$(database)/documents/config/admin).data.uid == request.auth.uid;
+    }
+
+    // ---------- setup ----------
+    match /config/admin {
+      allow get: if true;
+      allow create: if authed() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // ---------- users ----------
+    match /usernames/{name} {
+      allow get: if true;                 // needed to log in with a user name
+      allow list, delete: if false;
+      allow create: if (bootstrapping() && request.resource.data.uid == request.auth.uid)
+        || mayHandle(getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data);
+      allow update: if mayHandle(get(/databases/$(database)/documents/users/$(resource.data.uid)).data)
+        && mayHandle(getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data);
+    }
+
+    match /users/{uid} {
+      allow get: if authed() && request.auth.uid == uid;
+      allow read: if active() && (
+        role() == 'admin' ||
+        (role() == 'country' && resource.data.country == me().country) ||
+        (role() == 'manager' && resource.data.warehouse == me().warehouse));
+      allow create: if (bootstrapping() && request.auth.uid == uid && request.resource.data.role == 'admin'
+                         && validProfile(request.resource.data))
+        || mayHandle(request.resource.data);
+      allow update: if (mayHandle(resource.data) && mayHandle(request.resource.data))
+        || (authed() && request.auth.uid == uid && resource.data.active == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lang']));
+      allow delete: if false;
+    }
+
+    // ---------- warehouses ----------
+    match /warehouses/{w} {
+      allow read: if active();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (canManage(w) && request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(['current', 'currentName', 'currentStatus', 'count', 'listAt']));
+
+      match /periods/{p} {
+        allow read: if canSee(w);
+        allow create, update: if canManage(w);
+        allow delete: if false;
+
+        match /chunks/{c} {
+          allow read: if canSee(w);
+          allow write: if canManage(w);
+        }
+
+        match /scans/{s} {
+          allow read: if canSee(w);
+          allow create: if canSee(w)
+            && request.resource.data.uid == request.auth.uid
+            && get(/databases/$(database)/documents/warehouses/$(w)/periods/$(p)).data.status == 'open';
+          allow update: if canSee(w)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dup', 'lastDupAt', 'lastDupWho']);
+          allow delete: if canManage(w) || (canSee(w) && resource.data.uid == request.auth.uid);
+        }
+
+        match /counters/{u} {
+          allow read: if canSee(w);
+          allow write: if (canSee(w) && u == request.auth.uid) || canManage(w);
+        }
+      }
+    }
+  }
+}
