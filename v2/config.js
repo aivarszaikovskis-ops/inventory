@@ -1,14 +1,11 @@
-// Firebase project settings.
-// Firebase console → Project settings (gear) → General → Your apps → Web app → "SDK setup and configuration" → Config.
-// Paste the values between the braces. These values are not secret: access is protected by firestore.rules.
-export const firebaseConfig = null;
-/* Example:
+// Firebase project settings — the same project as CS BMS (bcs-adazi).
+// These values are not secret: access is protected by the Firestore security rules.
+// Inventory data lives in its own collections (inv_users, inv_usernames, inv_config, inv_warehouses).
 export const firebaseConfig = {
-  apiKey: "AIza...",
-  authDomain: "cooler-inventory.firebaseapp.com",
-  projectId: "cooler-inventory",
-  storageBucket: "cooler-inventory.appspot.com",
-  messagingSenderId: "1234567890",
-  appId: "1:1234567890:web:abc123"
+  apiKey: "AIzaSyAZvMdud9u3Z_KfjQy20JeXZhUYwKAzHQQ",
+  authDomain: "bcs-adazi.firebaseapp.com",
+  projectId: "bcs-adazi",
+  storageBucket: "bcs-adazi.firebasestorage.app",
+  messagingSenderId: "439801242168",
+  appId: "1:439801242168:web:9ae4bebd9ae106fb263ccd"
 };
-*/

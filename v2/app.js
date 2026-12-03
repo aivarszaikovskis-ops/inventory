@@ -13,6 +13,8 @@ const SEED = [
 const COUNTRIES = ['LV', 'EE', 'LT'];
 const ROLES = ['admin', 'country', 'manager', 'worker'];
 const CHUNK = 500;
+// Collections share the Firebase project with CS BMS, so they carry an inv_ prefix.
+const COL = { config: 'inv_config', users: 'inv_users', usernames: 'inv_usernames', warehouses: 'inv_warehouses' };
 
 /* ---------- small helpers ---------- */
 const $ = id => document.getElementById(id);
@@ -116,7 +118,7 @@ addEventListener('offline', () => { S.online = false; syncLine(); });
     if (S.boot) return;
     if (!u) {
       cleanup();
-      let adm = null; try { adm = await withTimeout(F.getDoc(D('config', 'admin')), 8000); } catch (e) { }
+      let adm = null; try { adm = await withTimeout(F.getDoc(D(COL.config, 'admin')), 8000); } catch (e) { }
       if (adm && !adm.exists()) renderBootstrap(); else renderLogin(S.loginMsg || ''); S.loginMsg = '';
       return;
     }
@@ -130,7 +132,7 @@ function langSelect(id = 'langSel') { return `<select id="${id}" aria-label="Lan
 function bindLang(id = 'langSel', after) {
   const s = $(id); if (!s) return;
   s.onchange = () => { lang = s.value; ls.set('lang', lang); document.documentElement.lang = lang;
-    if (S.prof) F.updateDoc(D('users', S.prof.uid), { lang }).catch(() => { });
+    if (S.prof) F.updateDoc(D(COL.users, S.prof.uid), { lang }).catch(() => { });
     after ? after() : renderShell(); };
 }
 
@@ -160,12 +162,12 @@ function renderBootstrap(msg = '') {
       const cred = await F.createUserWithEmailAndPassword(auth, email, pass);
       const uid = cred.user.uid;
       const b = F.writeBatch(db);
-      b.set(D('config', 'admin'), { uid });
-      b.set(D('users', uid), { username: un, name, role: 'admin', country: '', warehouse: '', active: true, lang, createdAt: iso(), createdBy: un });
-      b.set(D('usernames', un), { email, uid });
+      b.set(D(COL.config, 'admin'), { uid });
+      b.set(D(COL.users, uid), { username: un, name, role: 'admin', country: '', warehouse: '', active: true, lang, createdAt: iso(), createdBy: un });
+      b.set(D(COL.usernames, un), { email, uid });
       await b.commit();
       const b2 = F.writeBatch(db);
-      SEED.forEach(([id, n, c], i) => b2.set(D('warehouses', id), { name: n, country: c, order: i, current: '', currentName: '', currentStatus: '', count: 0, listAt: 0 }));
+      SEED.forEach(([id, n, c], i) => b2.set(D(COL.warehouses, id), { name: n, country: c, order: i, current: '', currentName: '', currentStatus: '', count: 0, listAt: 0 }));
       await b2.commit();
       S.boot = false; await enter(cred.user);
     } catch (err) { S.boot = false; $('bErr').textContent = t('err.generic') + ' ' + (err.code || err.message); }
@@ -187,7 +189,7 @@ function renderLogin(msg = '') {
     if (!un || !pass) return;
     $('lErr').textContent = t('login.working');
     try {
-      const m = await F.getDoc(D('usernames', un));
+      const m = await F.getDoc(D(COL.usernames, un));
       if (!m.exists()) throw { code: 'auth/invalid-credential' };
       ls.set('lastUser', un);
       await F.signInWithEmailAndPassword(auth, m.data().email, pass);
@@ -200,18 +202,18 @@ function renderLogin(msg = '') {
 
 async function enter(u) {
   let p = null;
-  try { const s = await F.getDoc(D('users', u.uid)); p = s.exists() ? s.data() : null; } catch (e) { }
+  try { const s = await F.getDoc(D(COL.users, u.uid)); p = s.exists() ? s.data() : null; } catch (e) { }
   if (!p || !p.active) { S.loginMsg = t('login.inactive'); await F.signOut(auth); return; }
   S.user = u; S.prof = { uid: u.uid, ...p };
   if (p.lang && T[p.lang] && p.lang !== lang) { lang = p.lang; ls.set('lang', lang); }
   document.documentElement.lang = lang;
-  S.un.prof = F.onSnapshot(D('users', u.uid), s => {
+  S.un.prof = F.onSnapshot(D(COL.users, u.uid), s => {
     const d = s.data();
     if (!d || !d.active) { logout(t('login.inactive')); return; }
     S.prof = { uid: u.uid, ...d };
   }, () => { });
   try {
-    const snap = await F.getDocs(C('warehouses'));
+    const snap = await F.getDocs(C(COL.warehouses));
     const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     S.whs = all.filter(w => role() === 'admin' || (role() === 'country' && w.country === S.prof.country) || w.id === S.prof.warehouse)
       .sort((a, b) => COUNTRIES.indexOf(a.country) - COUNTRIES.indexOf(b.country) || (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name));
@@ -233,7 +235,7 @@ function selectWh(wid) {
   unsub('wh', 'per', 'scans', 'cnt');
   S.wid = wid; ls.set('wid', wid); S.wh = S.whs.find(w => w.id === wid) || null;
   S.cur = emptyCtx(); S.hist = null; S.periods = null; S.last = null;
-  S.un.wh = F.onSnapshot(D('warehouses', wid), snap => {
+  S.un.wh = F.onSnapshot(D(COL.warehouses, wid), snap => {
     if (!snap.exists()) return;
     S.wh = { id: wid, ...snap.data() };
     const i = S.whs.findIndex(w => w.id === wid); if (i >= 0) S.whs[i] = S.wh;
@@ -248,7 +250,7 @@ function attachPeriod(pid) {
   S.cur = emptyCtx(pid); S.periods = null;
   if (S.hist && S.hist.pid === pid) S.hist = null;
   if (!pid) { refresh(); return; }
-  const base = ['warehouses', S.wid, 'periods', pid];
+  const base = [COL.warehouses, S.wid, 'periods', pid];
   const ctx = S.cur;
   S.un.per = F.onSnapshot(D(...base), async snap => {
     const p = snap.data(); if (!p || S.cur !== ctx) return;
@@ -275,7 +277,7 @@ async function loadList(ctx, base) {
   buildIdx(ctx);
 }
 async function loadCtx(wid, pid, withScans = true) {
-  const base = ['warehouses', wid, 'periods', pid];
+  const base = [COL.warehouses, wid, 'periods', pid];
   const ctx = emptyCtx(pid);
   const p = await F.getDoc(D(...base)); ctx.period = p.data() || {}; ctx.norm = ctx.period.norm !== false; ctx.headers = ctx.period.headers || [];
   await loadList(ctx, base);
@@ -470,8 +472,8 @@ async function doScan(raw) {
   if (ctx.period.status !== 'open') { verdict('off', t('v.closed'), sn, t('v.closedInfo')); beep('off'); return; }
   const wid = S.wid, pid = ctx.pid, k = nz(sn, ctx.norm), id = keyId(k), now = iso(), me = S.prof.name;
   const inList = ctx.idx.has(k), md = model(ctx, ctx.idx.get(k));
-  const ref = D('warehouses', wid, 'periods', pid, 'scans', id);
-  const cref = D('warehouses', wid, 'periods', pid, 'counters', S.user.uid);
+  const ref = D(COL.warehouses, wid, 'periods', pid, 'scans', id);
+  const cref = D(COL.warehouses, wid, 'periods', pid, 'counters', S.user.uid);
   let prev = ctx.scans.get(id) || S.mine.get(pid + '/' + id) || null;
   if (!prev) { try { const s = await withTimeout(F.getDoc(ref), 2500); if (s.exists()) prev = s.data(); } catch (e) { } }
   let st;
@@ -627,7 +629,7 @@ function bindManage() {
 async function loadPeriods() {
   if (!S.wid) return;
   try {
-    const s = await F.getDocs(F.query(C('warehouses', S.wid, 'periods'), F.orderBy('createdAt', 'desc'), F.limit(36)));
+    const s = await F.getDocs(F.query(C(COL.warehouses, S.wid, 'periods'), F.orderBy('createdAt', 'desc'), F.limit(36)));
     S.periods = s.docs.map(d => ({ id: d.id, ...d.data() }));
   } catch (e) { S.periods = []; }
   updManage();
@@ -678,7 +680,7 @@ function updManage() {
 function delScanAsk(id) {
   const ctx = S.cur, s = ctx?.scans.get(id); if (!s) return;
   ask(t('m.delTitle'), `${s.sn} · ${fmt(s.t)} · ${s.who}`, async () => {
-    const base = ['warehouses', S.wid, 'periods', ctx.pid];
+    const base = [COL.warehouses, S.wid, 'periods', ctx.pid];
     try {
       await track(F.deleteDoc(D(...base, 'scans', id)));
       const field = scanSt(ctx, s) === 'ok' ? 'found' : 'extra';
@@ -700,9 +702,9 @@ function newPeriodModal() {
     const name = $('npName').value.trim().slice(0, 40) || def, copy = $('npCopy')?.checked, norm = $('npNorm').checked;
     const pid = 'p' + Date.now().toString(36), wid = S.wid, old = S.cur;
     const b = F.writeBatch(db);
-    b.set(D('warehouses', wid, 'periods', pid), { name, status: 'open', createdAt: iso(), createdBy: S.prof.name, norm, listAt: 0, chunks: 0, count: 0, src: '', headers: [] });
-    if (old?.pid && old.period?.status === 'open') b.update(D('warehouses', wid, 'periods', old.pid), { status: 'closed', closedAt: iso() });
-    b.update(D('warehouses', wid), { current: pid, currentName: name, currentStatus: 'open', count: 0, listAt: 0 });
+    b.set(D(COL.warehouses, wid, 'periods', pid), { name, status: 'open', createdAt: iso(), createdBy: S.prof.name, norm, listAt: 0, chunks: 0, count: 0, src: '', headers: [] });
+    if (old?.pid && old.period?.status === 'open') b.update(D(COL.warehouses, wid, 'periods', old.pid), { status: 'closed', closedAt: iso() });
+    b.update(D(COL.warehouses, wid), { current: pid, currentName: name, currentStatus: 'open', count: 0, listAt: 0 });
     try {
       $('npGo').disabled = true;
       await track(b.commit());
@@ -715,8 +717,8 @@ async function setPeriodStatus(status) {
   const c = S.cur; if (!c?.pid) return;
   const go = async () => {
     const b = F.writeBatch(db);
-    b.update(D('warehouses', S.wid, 'periods', c.pid), status === 'closed' ? { status, closedAt: iso() } : { status });
-    b.update(D('warehouses', S.wid), { currentStatus: status });
+    b.update(D(COL.warehouses, S.wid, 'periods', c.pid), status === 'closed' ? { status, closedAt: iso() } : { status });
+    b.update(D(COL.warehouses, S.wid), { currentStatus: status });
     try { await track(b.commit()); loadPeriods(); } catch (e) { toast(t('err.generic')); }
   };
   if (status === 'closed') ask(t('m.close'), t('m.closeText'), go); else go();
@@ -726,7 +728,7 @@ async function setPeriodStatus(status) {
 let grid = null, fname = '';
 async function saveList(wid, pid, rows, headers, src) {
   const chunks = []; for (let i = 0; i < rows.length; i += CHUNK) chunks.push(rows.slice(i, i + CHUNK));
-  const base = ['warehouses', wid, 'periods', pid];
+  const base = [COL.warehouses, wid, 'periods', pid];
   const p = await F.getDoc(D(...base)); const oldN = p.data()?.chunks || 0;
   const ctx = { rows, norm: p.data()?.norm !== false }; buildIdx(ctx);
   const b = F.writeBatch(db);
@@ -734,7 +736,7 @@ async function saveList(wid, pid, rows, headers, src) {
   for (let i = chunks.length; i < oldN; i++) b.delete(D(...base, 'chunks', 'c' + i));
   const at = Date.now();
   b.update(D(...base), { listAt: at, chunks: chunks.length, count: ctx.idx.size, src: String(src || '').slice(0, 200), headers: headers.map(String) });
-  b.update(D('warehouses', wid), { count: ctx.idx.size, listAt: at });
+  b.update(D(COL.warehouses, wid), { count: ctx.idx.size, listAt: at });
   await track(b.commit());
   return ctx.idx.size;
 }
@@ -818,7 +820,7 @@ async function exportReport(kind) {
     let prevKeys = null;
     if (kind === 'full') {
       const ps = S.periods || []; const i = ps.findIndex(p => p.id === ctx.pid); const prev = i >= 0 ? ps[i + 1] : null;
-      if (prev) { toast(t('m.loading')); const s = await F.getDocs(C('warehouses', S.wid, 'periods', prev.id, 'scans')); prevKeys = new Set(s.docs.map(d => nz(d.data().sn, ctx.norm))); }
+      if (prev) { toast(t('m.loading')); const s = await F.getDocs(C(COL.warehouses, S.wid, 'periods', prev.id, 'scans')); prevKeys = new Set(s.docs.map(d => nz(d.data().sn, ctx.norm))); }
     }
     const names = { full: 'report', scans: 'scans', miss: 'not-found' };
     saveFile(`${safeName(whName(S.wid))}_${safeName(ctx.period?.name || '')}_${names[kind]}_${stamp()}.xlsx`, xlsx(build(kind, ctx, prevKeys)));
@@ -841,11 +843,11 @@ async function loadDash() {
   clearTimeout(dashT);
   if (S.view !== 'dash' || !$('dBody')) return;
   try {
-    const snap = await F.getDocs(C('warehouses'));
+    const snap = await F.getDocs(C(COL.warehouses));
     const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     const vis = all.filter(w => role() === 'admin' || w.country === S.prof.country);
     S.whs = vis.sort((a, b) => COUNTRIES.indexOf(a.country) - COUNTRIES.indexOf(b.country) || (a.order ?? 99) - (b.order ?? 99));
-    const cnt = await Promise.all(S.whs.map(w => w.current ? F.getDocs(C('warehouses', w.id, 'periods', w.current, 'counters')).then(s => { let f = 0, x = 0, at = ''; s.forEach(d => { const c = d.data(); f += c.found || 0; x += c.extra || 0; if ((c.at || '') > at) at = c.at; }); return { f: Math.max(0, f), x: Math.max(0, x), at }; }).catch(() => null) : null));
+    const cnt = await Promise.all(S.whs.map(w => w.current ? F.getDocs(C(COL.warehouses, w.id, 'periods', w.current, 'counters')).then(s => { let f = 0, x = 0, at = ''; s.forEach(d => { const c = d.data(); f += c.found || 0; x += c.extra || 0; if ((c.at || '') > at) at = c.at; }); return { f: Math.max(0, f), x: Math.max(0, x), at }; }).catch(() => null) : null));
     if (!$('dBody')) return;
     let tf = 0, tt = 0;
     $('dBody').innerHTML = COUNTRIES.map(c => {
@@ -891,9 +893,9 @@ function whModal(id) {
   $('wGo').onclick = async () => {
     const name = $('wName').value.trim(); if (!name) return;
     try {
-      if (w) await F.updateDoc(D('warehouses', w.id), { name });
+      if (w) await F.updateDoc(D(COL.warehouses, w.id), { name });
       else { const c = $('wCountry').value, nid = c.toLowerCase() + '-' + safeName(name).toLowerCase() + '-' + Date.now().toString(36).slice(-3);
-        await F.setDoc(D('warehouses', nid), { name, country: c, order: 50, current: '', currentName: '', currentStatus: '', count: 0, listAt: 0 }); }
+        await F.setDoc(D(COL.warehouses, nid), { name, country: c, order: 50, current: '', currentName: '', currentStatus: '', count: 0, listAt: 0 }); }
       closeModal(); loadDash();
     } catch (e) { $('wErr').textContent = t('err.generic') + ' ' + (e.code || ''); }
   };
@@ -958,24 +960,24 @@ function bindUsers() {
 }
 async function createAccount(profile, pass, replaceUid) {
   const un = profile.username;
-  const exist = await F.getDoc(D('usernames', un));
+  const exist = await F.getDoc(D(COL.usernames, un));
   if (exist.exists() && !replaceUid) throw { code: 'taken' };
   const email = synthEmail(un), ca = creatorAuth();
   const cred = await F.createUserWithEmailAndPassword(ca, email, pass);
   const uid = cred.user.uid; await F.signOut(ca).catch(() => { });
   const b = F.writeBatch(db);
-  b.set(D('users', uid), { ...profile, createdAt: iso(), createdBy: S.prof.username, ...(replaceUid ? { replaces: replaceUid } : {}) });
-  if (replaceUid) b.update(D('users', replaceUid), { active: false, replacedBy: uid });
-  b.set(D('usernames', un), { email, uid });
+  b.set(D(COL.users, uid), { ...profile, createdAt: iso(), createdBy: S.prof.username, ...(replaceUid ? { replaces: replaceUid } : {}) });
+  if (replaceUid) b.update(D(COL.users, replaceUid), { active: false, replacedBy: uid });
+  b.set(D(COL.usernames, un), { email, uid });
   await b.commit();
   return uid;
 }
 async function loadUsers() {
   try {
     let q;
-    if (role() === 'admin') q = C('users');
-    else if (role() === 'country') q = F.query(C('users'), F.where('country', '==', S.prof.country));
-    else q = F.query(C('users'), F.where('warehouse', '==', S.prof.warehouse));
+    if (role() === 'admin') q = C(COL.users);
+    else if (role() === 'country') q = F.query(C(COL.users), F.where('country', '==', S.prof.country));
+    else q = F.query(C(COL.users), F.where('warehouse', '==', S.prof.warehouse));
     const s = await F.getDocs(q);
     S.users = s.docs.map(d => ({ uid: d.id, ...d.data() })).filter(u => !u.replacedBy)
       .sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || String(a.warehouse).localeCompare(String(b.warehouse)) || a.username.localeCompare(b.username));
@@ -1000,7 +1002,7 @@ function editUserModal(uid) {
   $('eGo').onclick = async () => {
     const r = $('eRole').value, country = r === 'admin' ? '' : (role() === 'admin' ? $('eCountry').value : allowedCountries()[0]);
     const wh = (r === 'admin' || r === 'country') ? '' : $('eWh').value;
-    try { await F.updateDoc(D('users', uid), { name: $('eName').value.trim() || u.name, role: r, country, warehouse: wh, active: $('eActive').checked }); closeModal(); loadUsers(); }
+    try { await F.updateDoc(D(COL.users, uid), { name: $('eName').value.trim() || u.name, role: r, country, warehouse: wh, active: $('eActive').checked }); closeModal(); loadUsers(); }
     catch (e) { $('eErr').textContent = t('err.generic') + ' ' + (e.code || ''); }
   };
 }

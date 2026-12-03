@@ -1,109 +1,312 @@
 rules_version = '2';
-// Cooler inventory — Firestore security rules.
-// Roles: admin (everything), country (all warehouses of one country),
-// manager (one warehouse), worker (scan in one warehouse).
+
+// Baltic Cooler Service Management System – Firestore security rules (v2.4.0 – depots, weekly meeting, dispatch, stock upload, request deadline / closed weeks, depot stock, delete users, refurbishment outside the list)
+// Paste into Firebase console › Firestore Database › Rules › Publish.
+// This file also contains the Cooler Inventory rules (inv_* collections) at the end — keep that block when you update these rules.
+// Permissions come from the users/{uid} document that the administrator manages in the app.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function authed() { return request.auth != null; }
-    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
-    function active() { return authed() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && me().active == true; }
-    function role() { return me().role; }
-    function isAdmin() { return active() && role() == 'admin'; }
-    function whCountry(w) { return get(/databases/$(database)/documents/warehouses/$(w)).data.country; }
-    function inMyWh(w) { return active() && me().warehouse == w; }
-    function canManage(w) {
-      return active() && (
-        (role() == 'manager' && me().warehouse == w) ||
-        role() == 'admin' ||
-        (role() == 'country' && whCountry(w) == me().country));
+    // ---------------------------------------------------------------- helpers
+    function signedIn() { return request.auth != null; }
+    function userPath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function me() { return get(userPath()).data; }
+    function active() { return signedIn() && exists(userPath()) && me().active == true; }
+    function isAdmin() { return active() && me().role == 'admin'; }
+    function can(p) {
+      return active() && (me().role == 'admin'
+        || (me().role == 'operator' && p in me().permissions)
+        || (me().role == 'tv' && p == 'tv'));
     }
-    function canSee(w) { return inMyWh(w) || canManage(w); }
+    function canAny(ps) {
+      return active() && (me().role == 'admin'
+        || (me().role == 'operator' && me().permissions.hasAny(ps))
+        || (me().role == 'tv' && ps.hasAny(['tv'])));
+    }
+    function notTv() { return active() && me().role != 'tv'; }
+    // Depot accounts only enter and see the requests of their own depot.
+    function isDepot() { return active() && me().role == 'depot'; }
+    function depotOwn(d) { return isDepot() && (d.depot == me().depot || d.depot in me().get('depots', [])); }
+    // A week closed after the weekly meeting can no longer be changed by depot accounts.
+    function weekOpen(w) {
+      return !exists(/databases/$(database)/documents/plans/$(w))
+        || get(/databases/$(database)/documents/plans/$(w)).data.get('closed', false) != true;
+    }
+    // First start: the very first account creates config/bootstrap in the same transaction.
+    function bootPath() { return /databases/$(database)/documents/config/bootstrap; }
+    function bootstrapping() {
+      return signedIn() && !exists(bootPath()) && getAfter(bootPath()).data.adminUid == request.auth.uid;
+    }
+    function settings() { return get(/databases/$(database)/documents/config/settings).data; }
 
-    // Who may create / edit a user profile with these values
-    function validProfile(d) {
+    // ---------------------------------------------------------------- configuration
+    match /config/bootstrap {
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.adminUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+    match /config/settings {
+      allow read: if active();
+      allow create, update: if isAdmin() || bootstrapping();
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- user profiles (accounts are Firebase Auth users)
+    match /users/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        || (request.auth.uid == uid && bootstrapping() && request.resource.data.role == 'admin');
+      allow update: if isAdmin()
+        || (request.auth.uid == uid && resource.data.active == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword'])
+            && request.resource.data.mustChangePassword == false);
+      allow delete: if isAdmin() && request.auth.uid != uid;
+    }
+
+    // ---------------------------------------------------------------- master data
+    match /models/{id} {
+      allow read: if active();
+      allow create, update: if isAdmin() || bootstrapping();
+      allow delete: if false;
+    }
+    match /employees/{id} {
+      allow read: if active();
+      allow create, update: if isAdmin() || bootstrapping();
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- stock positions: never negative
+    match /stock/{id} {
+      allow read: if active();
+      allow create, update: if canAny(['production', 'inventory', 'transfers', 'trucks', 'dispatch'])
+        && request.resource.data.qty is int && request.resource.data.qty >= 0;
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- demand / request lines
+    match /demand/{id} {
+      allow read: if canAny(['demand', 'production', 'management', 'tv', 'history', 'planning', 'trucks', 'dispatch'])
+        || depotOwn(resource.data);
+      allow create: if isAdmin()
+        || (canAny(['demand_edit', 'planning', 'trucks', 'dispatch'])
+            && request.resource.data.completed == 0
+            && request.resource.data.required is int && request.resource.data.required >= 0)
+        || (depotOwn(request.resource.data) && weekOpen(request.resource.data.week)
+            && request.resource.data.status == 'Requested'
+            && request.resource.data.required == 0 && request.resource.data.approvedNew == 0
+            && request.resource.data.completed == 0 && request.resource.data.open == false);
+      // planners decide quantities (never below what is already refurbished);
+      // production users may only increase "completed", up to the approved refurbished quantity;
+      // depots may only change their own lines while they are not yet approved.
+      allow update: if (canAny(['demand_edit', 'planning', 'trucks', 'dispatch'])
+            && request.resource.data.completed == resource.data.completed
+            && request.resource.data.required is int
+            && request.resource.data.required >= resource.data.completed)
+        || (can('production')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed', 'open', 'updatedAt', 'week'])
+            && request.resource.data.completed > resource.data.completed
+            && request.resource.data.completed <= resource.data.required)
+        || (depotOwn(resource.data) && depotOwn(request.resource.data) && weekOpen(resource.data.week)
+            && resource.data.status in ['Requested', 'Withdrawn']
+            && request.resource.data.status in ['Requested', 'Withdrawn']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['requestedQty', 'status', 'purpose', 'comments', 'updatedAt', 'week']));
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- stock uploaded before the weekly meeting (append-only snapshots)
+    match /stocksnaps/{id} {
+      allow read: if canAny(['planning', 'demand', 'dispatch', 'management', 'inventory']) || isDepot();
+      allow create: if isAdmin() || (canAny(['planning', 'inventory']) && request.resource.data.uid == request.auth.uid && request.resource.data.rows.size() <= 4000);
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------- trucks (no longer used since v2.2, kept read-only for history)
+    match /trucks/{id} {
+      allow read: if canAny(['trucks', 'planning', 'production', 'tv', 'demand']);
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- production: append-only, must match the demand update
+    match /production/{id} {
+      allow read: if canAny(['production', 'history', 'management', 'demand']);
+      allow create: if isAdmin()
+        || (can('production')
+            && request.resource.data.qty is int
+            && request.resource.data.qty >= 1 && request.resource.data.qty <= 50
+            && request.resource.data.uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/demand/$(request.resource.data.demandId)).data.completed
+               == get(/databases/$(database)/documents/demand/$(request.resource.data.demandId)).data.completed + request.resource.data.qty)
+        // refurbished outside the request list (no demand line)
+        || (can('production') && request.resource.data.extra == true && request.resource.data.demandId == ''
+            && request.resource.data.qty is int && request.resource.data.qty >= 1 && request.resource.data.qty <= 50
+            && request.resource.data.uid == request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------- work hours: 0–16 h, comment required when not the standard day
+    match /hours/{id} {
+      allow read: if canAny(['work_hours', 'history', 'management']);
+      allow create, update: if isAdmin()
+        || (can('work_hours')
+            && request.resource.data.hours is number
+            && request.resource.data.hours > 0 && request.resource.data.hours <= 16
+            && (request.resource.data.hours == settings().stdDay || request.resource.data.comment.size() > 0));
+      allow delete: if can('work_hours');
+    }
+
+    // ---------------------------------------------------------------- inventory movements: append-only
+    match /movements/{id} {
+      allow read: if canAny(['inventory', 'history']);
+      allow create: if isAdmin()
+        || (canAny(['production', 'inventory', 'transfers', 'trucks', 'dispatch'])
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.qty is int);
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------- transfers
+    match /transfers/{id} {
+      allow read: if canAny(['transfers', 'history', 'inventory']);
+      allow create, update: if can('transfers');
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- weekly totals (KPI source)
+    match /weekly/{id} {
+      allow read: if active();
+      allow create, update: if canAny(['production', 'work_hours', 'demand_edit', 'planning', 'trucks', 'dispatch']);
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- weekly plans
+    match /plans/{id} {
+      allow read: if canAny(['weekly_plan', 'management', 'planning', 'trucks', 'dispatch']) || isDepot();
+      allow create, update: if isAdmin() || can('planning');
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- running numbers (DEM-, PRD-, TRF-, TRK-): only increase
+    match /counters/{id} {
+      allow read: if notTv();
+      allow create: if isAdmin() || (notTv() && request.resource.data.n is int && request.resource.data.n >= 1 && request.resource.data.n <= 200);
+      allow update: if isAdmin() || (notTv() && request.resource.data.n is int
+        && request.resource.data.n > resource.data.n && request.resource.data.n <= resource.data.n + 200);
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- audit log: append-only
+    match /audit/{id} {
+      allow read: if can('history');
+      allow create: if isAdmin() || bootstrapping()
+        || (active() && request.resource.data.uid == request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------- bonus: management only
+    match /bonus/{id} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() || bootstrapping();
+      allow delete: if false;
+    }
+
+    // ================================================================ COOLER INVENTORY (inv_* collections)
+    // Roles: admin (everything), country (one country), manager (one warehouse), worker (scans in one warehouse).
+    // Profiles live in inv_users and are separate from the CS BMS users collection.
+    function invMePath() { return /databases/$(database)/documents/inv_users/$(request.auth.uid); }
+    function invMe() { return get(invMePath()).data; }
+    function invActive() { return request.auth != null && exists(invMePath()) && invMe().active == true; }
+    function invRole() { return invMe().role; }
+    function invIsAdmin() { return invActive() && invRole() == 'admin'; }
+    function invWhCountry(w) { return get(/databases/$(database)/documents/inv_warehouses/$(w)).data.country; }
+    function invInMyWh(w) { return invActive() && invMe().warehouse == w; }
+    function invCanManage(w) {
+      return invActive() && (
+        (invRole() == 'manager' && invMe().warehouse == w) ||
+        invRole() == 'admin' ||
+        (invRole() == 'country' && invWhCountry(w) == invMe().country));
+    }
+    function invCanSee(w) { return invInMyWh(w) || invCanManage(w); }
+    function invValidProfile(d) {
       return d.keys().hasAll(['username', 'name', 'role', 'country', 'warehouse', 'active'])
         && d.role in ['admin', 'country', 'manager', 'worker']
         && d.country in ['', 'LV', 'EE', 'LT']
         && d.active is bool
         && (d.role == 'admin' || d.country != '')
-        && (d.role in ['admin', 'country'] || (d.warehouse != '' && whCountry(d.warehouse) == d.country));
+        && (d.role in ['admin', 'country'] || (d.warehouse != '' && invWhCountry(d.warehouse) == d.country));
     }
-    function mayHandle(d) {
-      return validProfile(d) && (
-        isAdmin() ||
-        (active() && role() == 'country' && d.country == me().country && d.role in ['manager', 'worker']) ||
-        (active() && role() == 'manager' && d.warehouse == me().warehouse && d.role == 'worker'));
+    function invMayHandle(d) {
+      return invValidProfile(d) && (
+        invIsAdmin() ||
+        (invActive() && invRole() == 'country' && d.country == invMe().country && d.role in ['manager', 'worker']) ||
+        (invActive() && invRole() == 'manager' && d.warehouse == invMe().warehouse && d.role == 'worker'));
     }
-    function bootstrapping() {
-      return authed() && !exists(/databases/$(database)/documents/config/admin)
-        && getAfter(/databases/$(database)/documents/config/admin).data.uid == request.auth.uid;
+    function invBootstrapping() {
+      return request.auth != null && !exists(/databases/$(database)/documents/inv_config/admin)
+        && getAfter(/databases/$(database)/documents/inv_config/admin).data.uid == request.auth.uid;
     }
 
-    // ---------- setup ----------
-    match /config/admin {
+    match /inv_config/admin {
       allow get: if true;
-      allow create: if authed() && request.resource.data.uid == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.uid == request.auth.uid;
       allow update, delete: if false;
     }
 
-    // ---------- users ----------
-    match /usernames/{name} {
-      allow get: if true;                 // needed to log in with a user name
+    match /inv_usernames/{name} {
+      allow get: if true;
       allow list, delete: if false;
-      allow create: if (bootstrapping() && request.resource.data.uid == request.auth.uid)
-        || mayHandle(getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data);
-      allow update: if mayHandle(get(/databases/$(database)/documents/users/$(resource.data.uid)).data)
-        && mayHandle(getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data);
+      allow create: if (invBootstrapping() && request.resource.data.uid == request.auth.uid)
+        || invMayHandle(getAfter(/databases/$(database)/documents/inv_users/$(request.resource.data.uid)).data);
+      allow update: if invMayHandle(get(/databases/$(database)/documents/inv_users/$(resource.data.uid)).data)
+        && invMayHandle(getAfter(/databases/$(database)/documents/inv_users/$(request.resource.data.uid)).data);
     }
 
-    match /users/{uid} {
-      allow get: if authed() && request.auth.uid == uid;
-      allow read: if active() && (
-        role() == 'admin' ||
-        (role() == 'country' && resource.data.country == me().country) ||
-        (role() == 'manager' && resource.data.warehouse == me().warehouse));
-      allow create: if (bootstrapping() && request.auth.uid == uid && request.resource.data.role == 'admin'
-                         && validProfile(request.resource.data))
-        || mayHandle(request.resource.data);
-      allow update: if (mayHandle(resource.data) && mayHandle(request.resource.data))
-        || (authed() && request.auth.uid == uid && resource.data.active == true
+    match /inv_users/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow read: if invActive() && (
+        invRole() == 'admin' ||
+        (invRole() == 'country' && resource.data.country == invMe().country) ||
+        (invRole() == 'manager' && resource.data.warehouse == invMe().warehouse));
+      allow create: if (invBootstrapping() && request.auth.uid == uid && request.resource.data.role == 'admin'
+                         && invValidProfile(request.resource.data))
+        || invMayHandle(request.resource.data);
+      allow update: if (invMayHandle(resource.data) && invMayHandle(request.resource.data))
+        || (request.auth != null && request.auth.uid == uid && resource.data.active == true
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lang']));
       allow delete: if false;
     }
 
-    // ---------- warehouses ----------
-    match /warehouses/{w} {
-      allow read: if active();
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || (canManage(w) && request.resource.data.diff(resource.data).affectedKeys()
+    match /inv_warehouses/{w} {
+      allow read: if invActive();
+      allow create, delete: if invIsAdmin();
+      allow update: if invIsAdmin() || (invCanManage(w) && request.resource.data.diff(resource.data).affectedKeys()
         .hasOnly(['current', 'currentName', 'currentStatus', 'count', 'listAt']));
 
       match /periods/{p} {
-        allow read: if canSee(w);
-        allow create, update: if canManage(w);
+        allow read: if invCanSee(w);
+        allow create, update: if invCanManage(w);
         allow delete: if false;
 
         match /chunks/{c} {
-          allow read: if canSee(w);
-          allow write: if canManage(w);
+          allow read: if invCanSee(w);
+          allow write: if invCanManage(w);
         }
-
         match /scans/{s} {
-          allow read: if canSee(w);
-          allow create: if canSee(w)
+          allow read: if invCanSee(w);
+          allow create: if invCanSee(w)
             && request.resource.data.uid == request.auth.uid
-            && get(/databases/$(database)/documents/warehouses/$(w)/periods/$(p)).data.status == 'open';
-          allow update: if canSee(w)
+            && get(/databases/$(database)/documents/inv_warehouses/$(w)/periods/$(p)).data.status == 'open';
+          allow update: if invCanSee(w)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dup', 'lastDupAt', 'lastDupWho']);
-          allow delete: if canManage(w) || (canSee(w) && resource.data.uid == request.auth.uid);
+          allow delete: if invCanManage(w) || (invCanSee(w) && resource.data.uid == request.auth.uid);
         }
-
         match /counters/{u} {
-          allow read: if canSee(w);
-          allow write: if (canSee(w) && u == request.auth.uid) || canManage(w);
+          allow read: if invCanSee(w);
+          allow write: if (invCanSee(w) && u == request.auth.uid) || invCanManage(w);
         }
       }
     }
+    // ================================================================ END COOLER INVENTORY
   }
 }
