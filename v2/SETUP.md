@@ -3,7 +3,7 @@
 The app is already connected to the same Firebase project as CS BMS (**bcs-adazi**).
 Its data is kept in separate collections (`inv_users`, `inv_usernames`, `inv_config`, `inv_warehouses`), so it does not touch CS BMS data, and CS BMS user accounts do not get access to the inventory.
 
-Address: **https://aivarszaikovskis-ops.github.io/inventory/v2/**
+Address: **https://inventory.azdigital.lv/v2/**
 
 ## 1. Publish the combined security rules (one time)
 
@@ -17,7 +17,7 @@ If CS BMS rules are updated later, add the block between the two `COOLER INVENTO
 
 ## 2. First administrator — do this right after step 1
 
-1. Open https://aivarszaikovskis-ops.github.io/inventory/v2/
+1. Open https://inventory.azdigital.lv/v2/
 2. The page shows **First administrator**. Enter a user name (e.g. `aivars`), your name and a password.
 3. All 12 warehouses are created automatically.
 
