@@ -88,13 +88,14 @@ function counterSum(ctx) { let found = 0, extra = 0, dup = 0; const by = {}; for
 async function initFirebase() {
   const [A, AU, FS] = await Promise.all([import(FBV + 'firebase-app.js'), import(FBV + 'firebase-auth.js'), import(FBV + 'firebase-firestore.js')]);
   F = { ...A, ...AU, ...FS };
-  const app = F.initializeApp(CFG);
+  // Own app name: keeps this app's sign-in and offline cache apart from CS BMS, which uses the same Firebase project on the same site.
+  const app = F.initializeApp(CFG, 'cooler-inventory');
   auth = F.getAuth(app);
   try { db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) }); }
   catch (e) { db = F.getFirestore(app); }
 }
 function creatorAuth() {
-  if (!creator) { const a = F.initializeApp(CFG, 'creator'); creator = F.initializeAuth(a, { persistence: F.inMemoryPersistence }); }
+  if (!creator) { const a = F.initializeApp(CFG, 'cooler-inventory-creator'); creator = F.initializeAuth(a, { persistence: F.inMemoryPersistence }); }
   return creator;
 }
 const synthEmail = un => un + '.' + Math.random().toString(36).slice(2, 7) + '@' + (CFG.authDomain || (CFG.projectId + '.firebaseapp.com'));
