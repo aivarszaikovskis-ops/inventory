@@ -53,6 +53,16 @@ function ask(title, text, fn) {
 const modalOpen = () => $('modal').classList.contains('on');
 function focusScan() { const s = $('scan'); if (s && !modalOpen()) s.focus({ preventScroll: true }); }
 
+/* ---------- install as an app (PWA) ---------- */
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let installEvt = null;
+function setInstallLabel() { const b = $('installBtn'); if (b) b.textContent = '⬇ ' + t('pwa.install'); }
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; setInstallLabel(); $('installBtn').classList.add('on'); });
+addEventListener('appinstalled', () => { installEvt = null; $('installBtn').classList.remove('on'); });
+$('installBtn').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; $('installBtn').classList.remove('on'); };
+if ('serviceWorker' in navigator && isSecureContext) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+
 /* ---------- state ---------- */
 let F = {}, auth, db, creator = null;
 const S = {
@@ -132,7 +142,7 @@ function cleanup() { unsub('wh', 'per', 'scans', 'cnt', 'prof'); S.user = S.prof
 function langSelect(id = 'langSel') { return `<select id="${id}" aria-label="Language">${LANGS.map(([c, n]) => `<option value="${c}"${c === lang ? ' selected' : ''}>${n}</option>`).join('')}</select>`; }
 function bindLang(id = 'langSel', after) {
   const s = $(id); if (!s) return;
-  s.onchange = () => { lang = s.value; ls.set('lang', lang); document.documentElement.lang = lang;
+  s.onchange = () => { lang = s.value; ls.set('lang', lang); document.documentElement.lang = lang; setInstallLabel();
     if (S.prof) F.updateDoc(D(COL.users, S.prof.uid), { lang }).catch(() => { });
     after ? after() : renderShell(); };
 }
@@ -181,7 +191,8 @@ function renderLogin(msg = '') {
     <label for="lUser">${t('f.username')}</label><input type="text" id="lUser" autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(ls.get('lastUser', ''))}">
     <label for="lPass" style="margin-top:10px">${t('f.password')}</label><input type="password" id="lPass" autocomplete="current-password">
     <button type="submit" class="wide">${t('login.go')}</button><p class="err" id="lErr">${esc(msg)}</p>
-    <p class="hint">${t('login.forgot')}</p></form></div>`;
+    <p class="hint">${t('login.forgot')}</p>${isIOS && !standalone ? `<p class="hint">${t('pwa.ios')}</p>` : ''}</form></div>`;
+  setInstallLabel();
   bindLang('langSel', () => renderLogin());
   (ls.get('lastUser', '') ? $('lPass') : $('lUser')).focus();
   $('loginForm').onsubmit = async e => {
