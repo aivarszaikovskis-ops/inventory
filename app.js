@@ -57,11 +57,17 @@ function focusScan() { const s = $('scan'); if (s && !modalOpen()) s.focus({ pre
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let installEvt = null;
-function setInstallLabel() { const b = $('installBtn'); if (b) b.textContent = '⬇ ' + t('pwa.install'); }
-addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; setInstallLabel(); $('installBtn').classList.add('on'); });
-addEventListener('appinstalled', () => { installEvt = null; $('installBtn').classList.remove('on'); });
-$('installBtn').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; $('installBtn').classList.remove('on'); };
-if ('serviceWorker' in navigator && isSecureContext) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+addEventListener('appinstalled', () => { installEvt = null; toast(t('pwa.done')); });
+const installBtn = (cls = 'ghost wide') => standalone ? '' : `<button type="button" class="${cls}" data-act="install">📲 ${t('pwa.install')}</button>`;
+async function installApp() {
+  if (installEvt) { const e = installEvt; installEvt = null; e.prompt(); await e.userChoice.catch(() => {}); return; }
+  const steps = isIOS ? ['pwa.ios1', 'pwa.ios2', 'pwa.ios3'] : ['pwa.and1', 'pwa.and2', 'pwa.and3'];
+  openModal(`<h2>${t('pwa.install')}</h2><p class="sub">${t('pwa.why')}</p>
+    <ol style="margin:14px 0 0;padding-inline-start:22px;line-height:1.7">${steps.map(k => `<li>${t(k)}</li>`).join('')}</ol>
+    <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="ghost" data-act="mclose">${t('btn.close')}</button></div>`);
+}
+if ('serviceWorker' in navigator && isSecureContext) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 
 /* ---------- state ---------- */
 let F = {}, auth, db, creator = null;
@@ -142,7 +148,7 @@ function cleanup() { unsub('wh', 'per', 'scans', 'cnt', 'prof'); S.user = S.prof
 function langSelect(id = 'langSel') { return `<select id="${id}" aria-label="Language">${LANGS.map(([c, n]) => `<option value="${c}"${c === lang ? ' selected' : ''}>${n}</option>`).join('')}</select>`; }
 function bindLang(id = 'langSel', after) {
   const s = $(id); if (!s) return;
-  s.onchange = () => { lang = s.value; ls.set('lang', lang); document.documentElement.lang = lang; setInstallLabel();
+  s.onchange = () => { lang = s.value; ls.set('lang', lang); document.documentElement.lang = lang;
     if (S.prof) F.updateDoc(D(COL.users, S.prof.uid), { lang }).catch(() => { });
     after ? after() : renderShell(); };
 }
@@ -191,8 +197,7 @@ function renderLogin(msg = '') {
     <label for="lUser">${t('f.username')}</label><input type="text" id="lUser" autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(ls.get('lastUser', ''))}">
     <label for="lPass" style="margin-top:10px">${t('f.password')}</label><input type="password" id="lPass" autocomplete="current-password">
     <button type="submit" class="wide">${t('login.go')}</button><p class="err" id="lErr">${esc(msg)}</p>
-    <p class="hint">${t('login.forgot')}</p>${isIOS && !standalone ? `<p class="hint">${t('pwa.ios')}</p>` : ''}</form></div>`;
-  setInstallLabel();
+    <p class="hint">${t('login.forgot')}</p></form><div style="margin-top:12px">${installBtn()}</div></div>`;
   bindLang('langSel', () => renderLogin());
   (ls.get('lastUser', '') ? $('lPass') : $('lUser')).focus();
   $('loginForm').onsubmit = async e => {
@@ -350,6 +355,7 @@ function syncLine() {
 /* ---------- actions ---------- */
 const ACT = {
   mclose: () => closeModal(),
+  install: () => installApp(),
   view: a => { S.view = a.dataset.v; for (const b of document.querySelectorAll('[data-act=view]')) b.setAttribute('aria-selected', b === a); renderView(); },
   me: () => meModal(),
   logout: () => { closeModal(); logout(); },
@@ -383,6 +389,7 @@ function meModal() {
       <label for="pwOld">${t('me.oldPass')}</label><input type="password" id="pwOld" autocomplete="current-password">
       <label for="pwNew" style="margin-top:8px">${t('me.newPass')}</label><input type="password" id="pwNew" autocomplete="new-password">
       <div class="row" style="margin-top:10px"><button type="submit" class="ghost">${t('btn.save')}</button></div><p class="err" id="pwErr"></p></form>
+    ${standalone ? '' : `<div style="margin-top:16px">${installBtn()}</div>`}
     <h3 style="margin-top:16px">${t('me.appLink')}</h3><p class="hint" style="margin-top:0">${esc(link)}</p><div class="qr" id="meQr"></div>
     <div class="row" style="margin-top:16px;justify-content:space-between"><button class="danger" data-act="logout">${t('me.logout')}</button><button class="ghost" data-act="mclose">${t('btn.close')}</button></div>`);
   if (window.QRCode) try { new QRCode($('meQr'), { text: link, width: 160, height: 160 }); } catch (e) { }
