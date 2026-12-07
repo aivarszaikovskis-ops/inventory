@@ -2,9 +2,9 @@
    App files: network first, so an update reaches everyone at once; the cached copy is used offline.
    Libraries from CDNs (versioned URLs): cache first.
    Firestore and sign-in traffic is never touched; Firestore keeps its own offline queue. */
-const VERSION = 'ci-v2';
+const VERSION = 'ci-v3';
 const BASE = new URL('./', self.location).pathname; // '/' or '/inventory/'
-const SHELL = ['', 'index.html', 'app.js', 'config.js', 'i18n.js', 'xlsx.js', 'manifest.webmanifest',
+const SHELL = ['', 'index.html', 'app.js', 'app.js?v=3', 'config.js', 'i18n.js', 'xlsx.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png'].map(f => BASE + f);
 const LIBS = [
   'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
@@ -41,7 +41,7 @@ self.addEventListener('fetch', e => {
     e.respondWith((async () => {
       const c = await caches.open(VERSION);
       try {
-        const res = await fetch(r);
+        const res = await fetch(r, { cache: 'no-cache' }); // always check GitHub for a newer file
         if (res.ok) c.put(r.mode === 'navigate' ? BASE + 'index.html' : r, res.clone());
         return res;
       } catch (err) {
