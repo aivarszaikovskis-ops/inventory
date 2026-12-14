@@ -11,10 +11,13 @@ const SEED = [
   ['lt-klaipeda', 'Klaipėda', 'LT'], ['lt-siauliai', 'Šiauliai', 'LT'], ['lt-vilnius', 'Vilnius', 'LT'], ['lt-kaunas', 'Kaunas', 'LT']
 ];
 const COUNTRIES = ['LV', 'EE', 'LT'];
-const ROLES = ['admin', 'baltic', 'country', 'manager', 'worker'];
+const ROLES = ['admin', 'baltic', 'central', 'country', 'manager', 'worker'];
 const ALLC = ['admin', 'baltic']; // roles that see all three countries
 const allC = () => ALLC.includes(role());
 const noC = r => ALLC.includes(r); // roles stored without a country
+const seeAll = () => allC() || role() === 'central'; // central warehouse manager: sees every warehouse, manages only its own
+const ro = () => role() === 'central' && S.wid !== S.prof.warehouse; // view-only warehouse for this user
+const whRole = () => ['manager', 'central'].includes(role()); // tied to one warehouse
 const CHUNK = 500;
 // Collections share the Firebase project with CS BMS, so they carry an inv_ prefix.
 const COL = { config: 'inv_config', users: 'inv_users', usernames: 'inv_usernames', warehouses: 'inv_warehouses' };
@@ -82,7 +85,7 @@ const S = {
   hh: ls.get('hh', false), sound: ls.get('sound', true)
 };
 const role = () => S.prof?.role;
-const isMgr = () => ['admin', 'baltic', 'country', 'manager'].includes(role());
+const isMgr = () => ['admin', 'baltic', 'central', 'country', 'manager'].includes(role());
 const isTop = () => ['admin', 'baltic', 'country'].includes(role());
 const emptyCtx = (pid = '') => ({ pid, period: null, rows: [], headers: [], idx: new Map(), norm: true, listAt: null, scans: new Map(), counters: {} });
 function unsub(...names) { for (const n of names) { try { S.un[n] && S.un[n](); } catch (e) { } S.un[n] = null; } }
@@ -235,12 +238,12 @@ async function enter(u) {
   try {
     const snap = await F.getDocs(C(COL.warehouses));
     const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    S.whs = all.filter(w => allC() || (role() === 'country' && w.country === S.prof.country) || w.id === S.prof.warehouse)
+    S.whs = all.filter(w => seeAll() || (role() === 'country' && w.country === S.prof.country) || w.id === S.prof.warehouse)
       .sort((a, b) => COUNTRIES.indexOf(a.country) - COUNTRIES.indexOf(b.country) || (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name));
   } catch (e) { S.whs = []; }
   const last = ls.get('wid', '');
   S.wid = S.prof.warehouse && !isTop() ? S.prof.warehouse : (S.whs.find(w => w.id === last)?.id || S.whs[0]?.id || '');
-  S.view = isTop() ? 'dash' : (role() === 'manager' && innerWidth >= 700 ? 'manage' : 'scan');
+  S.view = isTop() ? 'dash' : (whRole() && innerWidth >= 700 ? 'manage' : 'scan');
   renderShell();
   if (S.wid) selectWh(S.wid);
 }
@@ -311,7 +314,7 @@ function renderShell() {
   camClose();
   const tabs = [['scan', t('tab.scan')]];
   if (isMgr()) tabs.push(['manage', t('tab.manage')]);
-  if (isTop()) tabs.push(['dash', t('tab.dash')]);
+  if (isTop() || role() === 'central') tabs.push(['dash', t('tab.dash')]);
   if (isMgr()) tabs.push(['users', t('tab.users')]);
   if (!tabs.some(x => x[0] === S.view)) S.view = 'scan';
   const many = S.whs.length > 1;
@@ -492,6 +495,7 @@ async function doScan(raw) {
   const ctx = S.cur;
   if (!ctx || !ctx.pid || !ctx.period) { verdict('off', t('v.noPeriod'), sn, t('v.noPeriodInfo')); beep('off'); return; }
   if (ctx.period.status !== 'open') { verdict('off', t('v.closed'), sn, t('v.closedInfo')); beep('off'); return; }
+  if (ro()) { verdict('off', t('v.viewOnly'), sn, t('m.viewOnly')); beep('off'); return; }
   const wid = S.wid, pid = ctx.pid, k = nz(sn, ctx.norm), id = keyId(k), now = iso(), me = S.prof.name;
   const inList = ctx.idx.has(k), md = model(ctx, ctx.idx.get(k));
   const ref = D(COL.warehouses, wid, 'periods', pid, 'scans', id);
@@ -674,12 +678,12 @@ function updManage() {
   const by = {}; for (const s of (ctx?.scans || new Map()).values()) by[s.who || '—'] = (by[s.who || '—'] || 0) + 1;
   $('workers').textContent = Object.keys(by).length ? t('m.byWorker') + ' ' + Object.entries(by).sort((a, b) => b[1] - a[1]).map(([w, n]) => w + ' ' + n).join(' · ') + (st.dup ? ' · ' + t('m.dups', { n: st.dup }) : '') : '';
   // list controls
-  const editable = !S.hist && cur?.pid && cur.period?.status === 'open';
+  const editable = !ro() && !S.hist && cur?.pid && cur.period?.status === 'open';
   $('listCtl').hidden = !editable; $('listOff').hidden = editable;
-  $('listOff').textContent = !cur?.pid ? t('m.startFirst') : S.hist ? t('m.histNoEdit') : t('m.closedNoEdit');
+  $('listOff').textContent = ro() ? t('m.viewOnly') : !cur?.pid ? t('m.startFirst') : S.hist ? t('m.histNoEdit') : t('m.closedNoEdit');
   // period info + buttons
   $('perInfo').textContent = cur?.pid ? t('m.curInfo', { n: cur.period?.name || '', s: cur.period?.status === 'closed' ? t('per.closed') : t('per.open'), d: fmt(cur.period?.createdAt), w: cur.period?.createdBy || '' }) : t('m.noPeriod');
-  $('perBtns').innerHTML = `<button type="button" data-act="newPer">${t('m.newPer')}</button>` +
+  $('perBtns').innerHTML = ro() ? `<p class="hint" style="margin:0">${t('m.viewOnly')}</p>` : `<button type="button" data-act="newPer">${t('m.newPer')}</button>` +
     (cur?.pid ? (cur.period?.status === 'closed' ? `<button type="button" class="ghost" data-act="openPer">${t('m.reopen')}</button>` : `<button type="button" class="ghost" data-act="closePer">${t('m.close')}</button>`) : '');
   // table
   const q = nz($('q').value), m = v => !q || nz(v).includes(q), H = ctx?.headers || [];
@@ -688,7 +692,7 @@ function updManage() {
   else if (S.mtab === 'scans' || S.mtab === 'bad') {
     const rows = [...ctx.scans.values()].map(s => ({ s, st: scanSt(ctx, s) })).filter(o => (S.mtab === 'scans' || o.st === 'bad') && (m(o.s.sn) || m(o.s.who))).sort((a, b) => a.s.t < b.s.t ? 1 : -1);
     html2 = `<thead><tr><th>${t('c.sn')}</th><th>${t('c.model')}</th><th>${t('c.status')}</th><th>${t('c.time')}</th><th>${t('c.worker')}</th><th>${t('c.repeats')}</th><th></th></tr></thead><tbody>` +
-      rows.slice(0, 500).map(({ s, st }) => `<tr><td><b>${esc(s.sn)}</b>${s.pending ? `<span class="pend">${t('m.pending')}</span>` : ''}</td><td>${esc(model(ctx, ctx.idx.get(nz(s.sn, ctx.norm))))}</td><td>${pill(st)}</td><td class="t">${esc(fmt(s.t))}</td><td>${esc(s.who)}</td><td class="num">${s.dup ? esc(s.dup) : ''}</td><td>${S.hist ? '' : `<button class="x" data-act="delScan" data-id="${esc(s.id)}">${t('btn.delete')}</button>`}</td></tr>`).join('') + '</tbody>';
+      rows.slice(0, 500).map(({ s, st }) => `<tr><td><b>${esc(s.sn)}</b>${s.pending ? `<span class="pend">${t('m.pending')}</span>` : ''}</td><td>${esc(model(ctx, ctx.idx.get(nz(s.sn, ctx.norm))))}</td><td>${pill(st)}</td><td class="t">${esc(fmt(s.t))}</td><td>${esc(s.who)}</td><td class="num">${s.dup ? esc(s.dup) : ''}</td><td>${S.hist || ro() ? '' : `<button class="x" data-act="delScan" data-id="${esc(s.id)}">${t('btn.delete')}</button>`}</td></tr>`).join('') + '</tbody>';
     if (!rows.length) html2 = `<tbody><tr><td class="empty">${ctx.scans.size ? t('m.noMatch') : t('m.noScans')}</td></tr></tbody>`;
   } else {
     const rows = []; ctx.idx.forEach((i, k) => { const c = cols(ctx, i); if ((S.mtab === 'list' || !st.okKeys.has(k)) && c.some(v => m(v))) rows.push({ k, c }); });
@@ -867,7 +871,7 @@ async function loadDash() {
   try {
     const snap = await F.getDocs(C(COL.warehouses));
     const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    const vis = all.filter(w => allC() || w.country === S.prof.country);
+    const vis = all.filter(w => seeAll() || w.country === S.prof.country);
     S.whs = vis.sort((a, b) => COUNTRIES.indexOf(a.country) - COUNTRIES.indexOf(b.country) || (a.order ?? 99) - (b.order ?? 99));
     const cnt = await Promise.all(S.whs.map(w => w.current ? F.getDocs(C(COL.warehouses, w.id, 'periods', w.current, 'counters')).then(s => { let f = 0, x = 0, at = ''; s.forEach(d => { const c = d.data(); f += c.found || 0; x += c.extra || 0; if ((c.at || '') > at) at = c.at; }); return { f: Math.max(0, f), x: Math.max(0, x), at }; }).catch(() => null) : null));
     if (!$('dBody')) return;
@@ -924,7 +928,7 @@ function whModal(id) {
 }
 
 /* ====================== USERS ====================== */
-const allowedRoles = () => role() === 'admin' ? ROLES : role() === 'baltic' ? ['country', 'manager', 'worker'] : role() === 'country' ? ['manager', 'worker'] : ['worker'];
+const allowedRoles = () => role() === 'admin' ? ROLES : role() === 'baltic' ? ['central', 'country', 'manager', 'worker'] : role() === 'central' ? ['worker'] : role() === 'country' ? ['manager', 'worker'] : ['worker'];
 const allowedCountries = () => allC() ? COUNTRIES : [S.prof.country || whCountry(S.prof.warehouse)];
 const whCountry = id => S.whs.find(w => w.id === id)?.country || '';
 function usersHTML() {
@@ -948,7 +952,7 @@ function usersHTML() {
 }
 function fillWh(selId, country, cur) {
   const s = $(selId); if (!s) return;
-  const ws = S.whs.filter(w => w.country === country && (role() !== 'manager' || w.id === S.prof.warehouse));
+  const ws = S.whs.filter(w => w.country === country && (!whRole() || w.id === S.prof.warehouse));
   s.innerHTML = ws.map(w => `<option value="${esc(w.id)}"${w.id === cur ? ' selected' : ''}>${esc(w.name)}</option>`).join('');
 }
 function bindUsers() {
@@ -956,7 +960,7 @@ function bindUsers() {
     const r = $('uRole').value;
     $('uCountryBox').hidden = noC(r) || !allC();
     $('uWhBox').hidden = noC(r) || r === 'country';
-    fillWh('uWh', allC() ? $('uCountry').value : allowedCountries()[0], role() === 'manager' ? S.prof.warehouse : S.wid);
+    fillWh('uWh', allC() ? $('uCountry').value : allowedCountries()[0], whRole() ? S.prof.warehouse : r === 'central' ? 'lv-riga-adazi' : S.wid);
   };
   $('uRole').onchange = sync; $('uCountry').onchange = sync; sync();
   $('uGen').onclick = () => { $('uPass').value = genPass(); };
@@ -1005,7 +1009,7 @@ async function loadUsers() {
       .sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || String(a.warehouse).localeCompare(String(b.warehouse)) || a.username.localeCompare(b.username));
   } catch (e) { S.users = []; }
   const tb = $('uTbl'); if (!tb) return;
-  const can = u => u.uid !== S.prof.uid && (role() === 'admin' || (role() === 'baltic' && ['country', 'manager', 'worker'].includes(u.role)) || (role() === 'country' && ['manager', 'worker'].includes(u.role)) || (role() === 'manager' && u.role === 'worker'));
+  const can = u => u.uid !== S.prof.uid && (role() === 'admin' || (role() === 'baltic' && ['central', 'country', 'manager', 'worker'].includes(u.role)) || (role() === 'country' && ['manager', 'worker'].includes(u.role)) || (whRole() && u.role === 'worker'));
   tb.innerHTML = `<thead><tr><th>${t('f.username')}</th><th>${t('f.name')}</th><th>${t('f.role')}</th><th>${t('f.warehouse')}</th><th></th></tr></thead><tbody>` +
     S.users.map(u => `<tr><td><b>${esc(u.username)}</b>${u.active ? '' : ` <span class="pill off">${t('u.inactive')}</span>`}</td><td>${esc(u.name)}</td><td>${t('role.' + u.role)}</td><td>${esc(u.warehouse ? whName(u.warehouse) : u.country ? cName(u.country) : '—')}</td>
       <td>${can(u) ? `<div class="row"><button class="x" data-act="uEdit" data-uid="${esc(u.uid)}">${t('btn.edit')}</button><button class="x" data-act="uReset" data-uid="${esc(u.uid)}">${t('u.reset')}</button></div>` : ''}</td></tr>`).join('') + '</tbody>';
@@ -1018,14 +1022,31 @@ function editUserModal(uid) {
     <div id="eCountryBox"><label for="eCountry" style="margin-top:10px">${t('f.country')}</label><select id="eCountry">${allowedCountries().map(c => `<option value="${c}"${c === u.country ? ' selected' : ''}>${esc(cName(c))}</option>`).join('')}</select></div>
     <div id="eWhBox"><label for="eWh" style="margin-top:10px">${t('f.warehouse')}</label><select id="eWh"></select></div>
     <label class="chk"><input type="checkbox" id="eActive"${u.active ? ' checked' : ''}> ${t('u.active')}</label>
-    <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="ghost" data-act="mclose">${t('btn.cancel')}</button><button id="eGo">${t('btn.save')}</button></div><p class="err" id="eErr"></p>`);
+    <div class="row" style="margin-top:16px;justify-content:flex-end">${role() === 'admin' ? `<button class="danger" id="eDel" style="margin-inline-end:auto">${t('btn.delete')}</button>` : ''}<button class="ghost" data-act="mclose">${t('btn.cancel')}</button><button id="eGo">${t('btn.save')}</button></div><p class="err" id="eErr"></p>`);
   const sync = () => { const r = $('eRole').value; $('eCountryBox').hidden = noC(r) || !allC(); $('eWhBox').hidden = noC(r) || r === 'country'; fillWh('eWh', allC() ? $('eCountry').value : allowedCountries()[0], u.warehouse); };
   $('eRole').onchange = sync; $('eCountry').onchange = sync; sync();
+  if ($('eDel')) $('eDel').onclick = () => deleteUserModal(u);
   $('eGo').onclick = async () => {
     const r = $('eRole').value, country = noC(r) ? '' : (allC() ? $('eCountry').value : allowedCountries()[0]);
     const wh = (noC(r) || r === 'country') ? '' : $('eWh').value;
     try { await F.updateDoc(D(COL.users, uid), { name: $('eName').value.trim() || u.name, role: r, country, warehouse: wh, active: $('eActive').checked }); closeModal(); loadUsers(); }
     catch (e) { $('eErr').textContent = t('err.generic') + ' ' + (e.code || ''); }
+  };
+}
+function deleteUserModal(u) {
+  openModal(`<h2>${t('u.delTitle', { u: u.username })}</h2><p class="sub">${t('u.delText')}</p>
+    <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="ghost" data-act="mclose">${t('btn.cancel')}</button><button class="danger" id="dGo">${t('btn.delete')}</button></div><p class="err" id="dErr"></p>`);
+  $('dGo').onclick = async () => {
+    $('dGo').disabled = true;
+    try {
+      // every profile with this user name (password resets leave older, inactive copies) + the user name itself
+      const same = await F.getDocs(F.query(C(COL.users), F.where('username', '==', u.username)));
+      const b = F.writeBatch(db);
+      same.docs.forEach(d => b.delete(D(COL.users, d.id)));
+      b.delete(D(COL.usernames, u.username));
+      await b.commit();
+      closeModal(); toast(t('u.deleted', { u: u.username })); loadUsers();
+    } catch (e) { console.error(e); $('dErr').textContent = t('err.generic') + ' ' + (e.code || e.message || ''); $('dGo').disabled = false; }
   };
 }
 function resetUserModal(uid) {

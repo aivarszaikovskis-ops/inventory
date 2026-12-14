@@ -212,7 +212,7 @@ service cloud.firestore {
     }
 
     // ================================================================ COOLER INVENTORY (inv_* collections)
-    // Roles: admin (everything), baltic (all countries, no warehouse admin, no admins), country (one country), manager (one warehouse), worker (scans in one warehouse).
+    // Roles: admin (everything), baltic (all countries, no warehouse admin, no admins), central (manages its own warehouse, views all), country (one country), manager (one warehouse), worker (scans in one warehouse).
     // Profiles live in inv_users and are separate from the CS BMS users collection.
     function invMePath() { return /databases/$(database)/documents/inv_users/$(request.auth.uid); }
     function invMe() { return get(invMePath()).data; }
@@ -223,14 +223,15 @@ service cloud.firestore {
     function invInMyWh(w) { return invActive() && invMe().warehouse == w; }
     function invCanManage(w) {
       return invActive() && (
-        (invRole() == 'manager' && invMe().warehouse == w) ||
+        (invRole() in ['manager', 'central'] && invMe().warehouse == w) ||
         invRole() in ['admin', 'baltic'] ||
         (invRole() == 'country' && invWhCountry(w) == invMe().country));
     }
     function invCanSee(w) { return invInMyWh(w) || invCanManage(w); }
+    function invCanRead(w) { return invCanSee(w) || (invActive() && invRole() == 'central'); }
     function invValidProfile(d) {
       return d.keys().hasAll(['username', 'name', 'role', 'country', 'warehouse', 'active'])
-        && d.role in ['admin', 'baltic', 'country', 'manager', 'worker']
+        && d.role in ['admin', 'baltic', 'central', 'country', 'manager', 'worker']
         && d.country in ['', 'LV', 'EE', 'LT']
         && d.active is bool
         && (d.role in ['admin', 'baltic'] ? d.country == '' && d.warehouse == '' : d.country != '')
@@ -239,9 +240,9 @@ service cloud.firestore {
     function invMayHandle(d) {
       return invValidProfile(d) && (
         invIsAdmin() ||
-        (invActive() && invRole() == 'baltic' && d.role in ['country', 'manager', 'worker']) ||
+        (invActive() && invRole() == 'baltic' && d.role in ['central', 'country', 'manager', 'worker']) ||
         (invActive() && invRole() == 'country' && d.country == invMe().country && d.role in ['manager', 'worker']) ||
-        (invActive() && invRole() == 'manager' && d.warehouse == invMe().warehouse && d.role == 'worker'));
+        (invActive() && invRole() in ['manager', 'central'] && d.warehouse == invMe().warehouse && d.role == 'worker'));
     }
     function invBootstrapping() {
       return request.auth != null && !exists(/databases/$(database)/documents/inv_config/admin)
@@ -256,7 +257,8 @@ service cloud.firestore {
 
     match /inv_usernames/{name} {
       allow get: if true;
-      allow list, delete: if false;
+      allow list: if false;
+      allow delete: if invIsAdmin();
       allow create: if (invBootstrapping() && request.resource.data.uid == request.auth.uid)
         || invMayHandle(getAfter(/databases/$(database)/documents/inv_users/$(request.resource.data.uid)).data);
       allow update: if invMayHandle(get(/databases/$(database)/documents/inv_users/$(resource.data.uid)).data)
@@ -268,14 +270,14 @@ service cloud.firestore {
       allow read: if invActive() && (
         invRole() in ['admin', 'baltic'] ||
         (invRole() == 'country' && resource.data.country == invMe().country) ||
-        (invRole() == 'manager' && resource.data.warehouse == invMe().warehouse));
+        (invRole() in ['manager', 'central'] && resource.data.warehouse == invMe().warehouse));
       allow create: if (invBootstrapping() && request.auth.uid == uid && request.resource.data.role == 'admin'
                          && invValidProfile(request.resource.data))
         || invMayHandle(request.resource.data);
       allow update: if (invMayHandle(resource.data) && invMayHandle(request.resource.data))
         || (request.auth != null && request.auth.uid == uid && resource.data.active == true
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lang']));
-      allow delete: if false;
+      allow delete: if invIsAdmin();
     }
 
     match /inv_warehouses/{w} {
@@ -285,16 +287,16 @@ service cloud.firestore {
         .hasOnly(['current', 'currentName', 'currentStatus', 'count', 'listAt']));
 
       match /periods/{p} {
-        allow read: if invCanSee(w);
+        allow read: if invCanRead(w);
         allow create, update: if invCanManage(w);
         allow delete: if false;
 
         match /chunks/{c} {
-          allow read: if invCanSee(w);
+          allow read: if invCanRead(w);
           allow write: if invCanManage(w);
         }
         match /scans/{s} {
-          allow read: if invCanSee(w);
+          allow read: if invCanRead(w);
           allow create: if invCanSee(w)
             && request.resource.data.uid == request.auth.uid
             && get(/databases/$(database)/documents/inv_warehouses/$(w)/periods/$(p)).data.status == 'open';
@@ -303,7 +305,7 @@ service cloud.firestore {
           allow delete: if invCanManage(w) || (invCanSee(w) && resource.data.uid == request.auth.uid);
         }
         match /counters/{u} {
-          allow read: if invCanSee(w);
+          allow read: if invCanRead(w);
           allow write: if (invCanSee(w) && u == request.auth.uid) || invCanManage(w);
         }
       }
