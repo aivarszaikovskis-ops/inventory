@@ -11,7 +11,10 @@ const SEED = [
   ['lt-klaipeda', 'Klaipėda', 'LT'], ['lt-siauliai', 'Šiauliai', 'LT'], ['lt-vilnius', 'Vilnius', 'LT'], ['lt-kaunas', 'Kaunas', 'LT']
 ];
 const COUNTRIES = ['LV', 'EE', 'LT'];
-const ROLES = ['admin', 'country', 'manager', 'worker'];
+const ROLES = ['admin', 'baltic', 'country', 'manager', 'worker'];
+const ALLC = ['admin', 'baltic']; // roles that see all three countries
+const allC = () => ALLC.includes(role());
+const noC = r => ALLC.includes(r); // roles stored without a country
 const CHUNK = 500;
 // Collections share the Firebase project with CS BMS, so they carry an inv_ prefix.
 const COL = { config: 'inv_config', users: 'inv_users', usernames: 'inv_usernames', warehouses: 'inv_warehouses' };
@@ -79,8 +82,8 @@ const S = {
   hh: ls.get('hh', false), sound: ls.get('sound', true)
 };
 const role = () => S.prof?.role;
-const isMgr = () => ['admin', 'country', 'manager'].includes(role());
-const isTop = () => ['admin', 'country'].includes(role());
+const isMgr = () => ['admin', 'baltic', 'country', 'manager'].includes(role());
+const isTop = () => ['admin', 'baltic', 'country'].includes(role());
 const emptyCtx = (pid = '') => ({ pid, period: null, rows: [], headers: [], idx: new Map(), norm: true, listAt: null, scans: new Map(), counters: {} });
 function unsub(...names) { for (const n of names) { try { S.un[n] && S.un[n](); } catch (e) { } S.un[n] = null; } }
 const whName = id => S.whs.find(w => w.id === id)?.name || id || '—';
@@ -232,7 +235,7 @@ async function enter(u) {
   try {
     const snap = await F.getDocs(C(COL.warehouses));
     const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    S.whs = all.filter(w => role() === 'admin' || (role() === 'country' && w.country === S.prof.country) || w.id === S.prof.warehouse)
+    S.whs = all.filter(w => allC() || (role() === 'country' && w.country === S.prof.country) || w.id === S.prof.warehouse)
       .sort((a, b) => COUNTRIES.indexOf(a.country) - COUNTRIES.indexOf(b.country) || (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name));
   } catch (e) { S.whs = []; }
   const last = ls.get('wid', '');
@@ -864,7 +867,7 @@ async function loadDash() {
   try {
     const snap = await F.getDocs(C(COL.warehouses));
     const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    const vis = all.filter(w => role() === 'admin' || w.country === S.prof.country);
+    const vis = all.filter(w => allC() || w.country === S.prof.country);
     S.whs = vis.sort((a, b) => COUNTRIES.indexOf(a.country) - COUNTRIES.indexOf(b.country) || (a.order ?? 99) - (b.order ?? 99));
     const cnt = await Promise.all(S.whs.map(w => w.current ? F.getDocs(C(COL.warehouses, w.id, 'periods', w.current, 'counters')).then(s => { let f = 0, x = 0, at = ''; s.forEach(d => { const c = d.data(); f += c.found || 0; x += c.extra || 0; if ((c.at || '') > at) at = c.at; }); return { f: Math.max(0, f), x: Math.max(0, x), at }; }).catch(() => null) : null));
     if (!$('dBody')) return;
@@ -921,8 +924,8 @@ function whModal(id) {
 }
 
 /* ====================== USERS ====================== */
-const allowedRoles = () => role() === 'admin' ? ROLES : role() === 'country' ? ['manager', 'worker'] : ['worker'];
-const allowedCountries = () => role() === 'admin' ? COUNTRIES : [S.prof.country || whCountry(S.prof.warehouse)];
+const allowedRoles = () => role() === 'admin' ? ROLES : role() === 'baltic' ? ['country', 'manager', 'worker'] : role() === 'country' ? ['manager', 'worker'] : ['worker'];
+const allowedCountries = () => allC() ? COUNTRIES : [S.prof.country || whCountry(S.prof.warehouse)];
 const whCountry = id => S.whs.find(w => w.id === id)?.country || '';
 function usersHTML() {
   return `<div class="band">
@@ -951,21 +954,21 @@ function fillWh(selId, country, cur) {
 function bindUsers() {
   const sync = () => {
     const r = $('uRole').value;
-    $('uCountryBox').hidden = r === 'admin' || role() !== 'admin';
-    $('uWhBox').hidden = r === 'admin' || r === 'country';
-    fillWh('uWh', role() === 'admin' ? $('uCountry').value : allowedCountries()[0], role() === 'manager' ? S.prof.warehouse : S.wid);
+    $('uCountryBox').hidden = noC(r) || !allC();
+    $('uWhBox').hidden = noC(r) || r === 'country';
+    fillWh('uWh', allC() ? $('uCountry').value : allowedCountries()[0], role() === 'manager' ? S.prof.warehouse : S.wid);
   };
   $('uRole').onchange = sync; $('uCountry').onchange = sync; sync();
   $('uGen').onclick = () => { $('uPass').value = genPass(); };
   $('uForm').onsubmit = async e => {
     e.preventDefault();
     const r = $('uRole').value, un = normUser($('uUser').value), name = $('uName').value.trim(), pass = $('uPass').value.trim();
-    const country = r === 'admin' ? '' : (role() === 'admin' ? $('uCountry').value : allowedCountries()[0]);
-    const wh = (r === 'admin' || r === 'country') ? '' : $('uWh').value;
+    const country = noC(r) ? '' : (allC() ? $('uCountry').value : allowedCountries()[0]);
+    const wh = (noC(r) || r === 'country') ? '' : $('uWh').value;
     if (!okUser(un)) { $('uErr').textContent = t('f.userHint'); return; }
     if (!name) { $('uErr').textContent = t('u.needName'); return; }
     if (pass.length < 6) { $('uErr').textContent = t('err.passLen'); return; }
-    if (r !== 'admin' && r !== 'country' && !wh) { $('uErr').textContent = t('u.needWh'); return; }
+    if (!noC(r) && r !== 'country' && !wh) { $('uErr').textContent = t('u.needWh'); return; }
     $('uErr').textContent = t('u.creating');
     try {
       await createAccount({ username: un, name, role: r, country, warehouse: wh, active: true, lang: $('uLang').value }, pass);
@@ -994,7 +997,7 @@ async function createAccount(profile, pass, replaceUid) {
 async function loadUsers() {
   try {
     let q;
-    if (role() === 'admin') q = C(COL.users);
+    if (allC()) q = C(COL.users);
     else if (role() === 'country') q = F.query(C(COL.users), F.where('country', '==', S.prof.country));
     else q = F.query(C(COL.users), F.where('warehouse', '==', S.prof.warehouse));
     const s = await F.getDocs(q);
@@ -1002,7 +1005,7 @@ async function loadUsers() {
       .sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || String(a.warehouse).localeCompare(String(b.warehouse)) || a.username.localeCompare(b.username));
   } catch (e) { S.users = []; }
   const tb = $('uTbl'); if (!tb) return;
-  const can = u => u.uid !== S.prof.uid && (role() === 'admin' || (role() === 'country' && ['manager', 'worker'].includes(u.role)) || (role() === 'manager' && u.role === 'worker'));
+  const can = u => u.uid !== S.prof.uid && (role() === 'admin' || (role() === 'baltic' && ['country', 'manager', 'worker'].includes(u.role)) || (role() === 'country' && ['manager', 'worker'].includes(u.role)) || (role() === 'manager' && u.role === 'worker'));
   tb.innerHTML = `<thead><tr><th>${t('f.username')}</th><th>${t('f.name')}</th><th>${t('f.role')}</th><th>${t('f.warehouse')}</th><th></th></tr></thead><tbody>` +
     S.users.map(u => `<tr><td><b>${esc(u.username)}</b>${u.active ? '' : ` <span class="pill off">${t('u.inactive')}</span>`}</td><td>${esc(u.name)}</td><td>${t('role.' + u.role)}</td><td>${esc(u.warehouse ? whName(u.warehouse) : u.country ? cName(u.country) : '—')}</td>
       <td>${can(u) ? `<div class="row"><button class="x" data-act="uEdit" data-uid="${esc(u.uid)}">${t('btn.edit')}</button><button class="x" data-act="uReset" data-uid="${esc(u.uid)}">${t('u.reset')}</button></div>` : ''}</td></tr>`).join('') + '</tbody>';
@@ -1016,11 +1019,11 @@ function editUserModal(uid) {
     <div id="eWhBox"><label for="eWh" style="margin-top:10px">${t('f.warehouse')}</label><select id="eWh"></select></div>
     <label class="chk"><input type="checkbox" id="eActive"${u.active ? ' checked' : ''}> ${t('u.active')}</label>
     <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="ghost" data-act="mclose">${t('btn.cancel')}</button><button id="eGo">${t('btn.save')}</button></div><p class="err" id="eErr"></p>`);
-  const sync = () => { const r = $('eRole').value; $('eCountryBox').hidden = r === 'admin' || role() !== 'admin'; $('eWhBox').hidden = r === 'admin' || r === 'country'; fillWh('eWh', role() === 'admin' ? $('eCountry').value : allowedCountries()[0], u.warehouse); };
+  const sync = () => { const r = $('eRole').value; $('eCountryBox').hidden = noC(r) || !allC(); $('eWhBox').hidden = noC(r) || r === 'country'; fillWh('eWh', allC() ? $('eCountry').value : allowedCountries()[0], u.warehouse); };
   $('eRole').onchange = sync; $('eCountry').onchange = sync; sync();
   $('eGo').onclick = async () => {
-    const r = $('eRole').value, country = r === 'admin' ? '' : (role() === 'admin' ? $('eCountry').value : allowedCountries()[0]);
-    const wh = (r === 'admin' || r === 'country') ? '' : $('eWh').value;
+    const r = $('eRole').value, country = noC(r) ? '' : (allC() ? $('eCountry').value : allowedCountries()[0]);
+    const wh = (noC(r) || r === 'country') ? '' : $('eWh').value;
     try { await F.updateDoc(D(COL.users, uid), { name: $('eName').value.trim() || u.name, role: r, country, warehouse: wh, active: $('eActive').checked }); closeModal(); loadUsers(); }
     catch (e) { $('eErr').textContent = t('err.generic') + ' ' + (e.code || ''); }
   };
