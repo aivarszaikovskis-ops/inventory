@@ -1,7 +1,7 @@
 // Cooler Inventory — multi-warehouse version (Firebase Auth + Cloud Firestore)
-import { firebaseConfig as CFG } from './config.js';
-import { T, LANGS } from './i18n.js';
-import { xlsx } from './xlsx.js';
+import { firebaseConfig as CFG } from './config.js?v=8';
+import { T, LANGS } from './i18n.js?v=8';
+import { xlsx } from './xlsx.js?v=8';
 
 const FBV = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SEED = [
