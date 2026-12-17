@@ -1,7 +1,7 @@
 // Cooler Inventory — multi-warehouse version (Firebase Auth + Cloud Firestore)
-import { firebaseConfig as CFG } from './config.js?v=11';
-import { T, LANGS } from './i18n.js?v=11';
-import { xlsx } from './xlsx.js?v=11';
+import { firebaseConfig as CFG } from './config.js?v=12';
+import { T, LANGS } from './i18n.js?v=12';
+import { xlsx } from './xlsx.js?v=12';
 
 const FBV = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SEED = [
@@ -437,6 +437,24 @@ function scanHTML() {
     <ul class="recent" id="recent"></ul>
   </div>`;
 }
+// Scanner diagnostics: open the app with #debug at the end of the address. Shows what the device sends.
+function scanDebug(sc) {
+  let box = $('scanDbg');
+  if (!box) { box = document.createElement('pre'); box.id = 'scanDbg'; box.style.cssText = 'position:fixed;inset-inline:6px;bottom:6px;max-height:42vh;overflow:auto;z-index:50;margin:0;padding:8px;font:11px/1.35 monospace;background:#101418;color:#d7f7c4;border-radius:10px;opacity:.93;white-space:pre-wrap'; document.body.append(box); }
+  const lines = [navigator.userAgent, 'standalone=' + standalone + ' hh=' + S.hh];
+  const t0 = performance.now(), log = m => { lines.push(((performance.now() - t0) / 1000).toFixed(2) + 's ' + m); while (lines.length > 40) lines.splice(2, 1); box.textContent = lines.join('\n'); box.scrollTop = 1e9; };
+  const q = v => JSON.stringify(v);
+  sc.addEventListener('keydown', e => log(`keydown key=${q(e.key)} code=${q(e.code)} kc=${e.keyCode}`), true);
+  sc.addEventListener('keyup', e => log(`keyup key=${q(e.key)} kc=${e.keyCode}`), true);
+  sc.addEventListener('beforeinput', e => log(`beforeinput ${e.inputType} data=${q(e.data)}`), true);
+  sc.addEventListener('input', e => log(`input ${e.inputType || ''} value=${q(sc.value)}`), true);
+  sc.addEventListener('focus', () => log('focus'), true); sc.addEventListener('blur', () => log('blur'), true);
+  sc.addEventListener('paste', () => log('paste'), true);
+  document.addEventListener('keydown', e => { if (e.target !== sc) log(`page keydown key=${q(e.key)} kc=${e.keyCode} on ${e.target.tagName}`); }, true);
+  let last = sc.value; setInterval(() => { if (sc.value !== last) { log(`value now ${q(sc.value)} (no event)`); last = sc.value; } else last = sc.value; }, 100);
+  setInterval(() => { const a = document.activeElement; box.dataset.f = a ? (a.id || a.tagName) : '-'; }, 500);
+  log('ready — scan a barcode');
+}
 function bindScan() {
   const sc = $('scan');
   sc.setAttribute('inputmode', S.hh ? 'none' : 'text');
@@ -477,6 +495,7 @@ function bindScan() {
     S.scanWake = () => { const f = $('scan'); if (f && S.view === 'scan' && !modalOpen() && !document.hidden) { f.blur(); setTimeout(() => f.focus({ preventScroll: true }), 60); } };
     document.addEventListener('visibilitychange', S.scanWake); addEventListener('pageshow', S.scanWake); addEventListener('focus', S.scanWake);
   }
+  if (/debug/i.test(location.hash)) scanDebug(sc);
   $('undoBtn').onclick = undo;
   $('camBtn').onclick = () => (camStream || zx) ? camClose() : camOpen();
   $('camFile').onchange = async e => {
