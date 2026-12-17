@@ -1,7 +1,7 @@
 // Cooler Inventory — multi-warehouse version (Firebase Auth + Cloud Firestore)
-import { firebaseConfig as CFG } from './config.js?v=13';
-import { T, LANGS } from './i18n.js?v=13';
-import { xlsx } from './xlsx.js?v=13';
+import { firebaseConfig as CFG } from './config.js?v=14';
+import { T, LANGS } from './i18n.js?v=14';
+import { xlsx } from './xlsx.js?v=14';
 
 const FBV = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SEED = [
@@ -371,6 +371,7 @@ const ACT = {
   ex: a => exportReport(a.dataset.k),
   newPer: () => newPeriodModal(),
   closePer: () => setPeriodStatus('closed'),
+  delPer: () => deletePeriodModal(),
   openPer: () => setPeriodStatus('open'),
   dashRefresh: () => loadDash(),
   dashReport: () => consolidatedReport(),
@@ -738,7 +739,8 @@ function updManage() {
   // period info + buttons
   $('perInfo').textContent = cur?.pid ? t('m.curInfo', { n: cur.period?.name || '', s: cur.period?.status === 'closed' ? t('per.closed') : t('per.open'), d: fmt(cur.period?.createdAt), w: cur.period?.createdBy || '' }) : t('m.noPeriod');
   $('perBtns').innerHTML = ro() ? `<p class="hint" style="margin:0">${t('m.viewOnly')}</p>` : `<button type="button" data-act="newPer">${t('m.newPer')}</button>` +
-    (cur?.pid ? (cur.period?.status === 'closed' ? `<button type="button" class="ghost" data-act="openPer">${t('m.reopen')}</button>` : `<button type="button" class="ghost" data-act="closePer">${t('m.close')}</button>`) : '');
+    (cur?.pid ? (cur.period?.status === 'closed' ? `<button type="button" class="ghost" data-act="openPer">${t('m.reopen')}</button>` : `<button type="button" class="ghost" data-act="closePer">${t('m.close')}</button>`) : '') +
+    (role() === 'admin' && ctx?.pid ? `<button type="button" class="danger" data-act="delPer">${t('m.delPer')}</button>` : '');
   // table
   const q = nz($('q').value), m = v => !q || nz(v).includes(q), H = ctx?.headers || [];
   let html2 = '';
@@ -792,6 +794,37 @@ function newPeriodModal() {
       closeModal(); toast(t('m.started', { n: name })); S.hist = null; loadPeriods();
     } catch (e) { $('npErr').textContent = t('err.generic') + ' ' + (e.code || ''); $('npGo').disabled = false; }
   };
+}
+// Admin only: delete the inventory shown (current or one picked from history) with its list, scans and counters.
+function deletePeriodModal() {
+  const ctx = mctx(); if (!ctx?.pid || role() !== 'admin') return;
+  const wid = S.wid, pid = ctx.pid, name = ctx.period?.name || pid;
+  ask(t('m.delPerTitle', { n: name, w: whName(wid) }), t('m.delPerText'), async () => {
+    toast(t('m.loading'));
+    try { await deletePeriod(wid, pid); toast(t('m.delPerDone', { n: name })); S.hist = null; loadPeriods(); refresh(); }
+    catch (e) { console.error(e); toast(t('err.generic') + ' ' + (e.code || e.message || '')); }
+  });
+}
+async function deletePeriod(wid, pid) {
+  const base = [COL.warehouses, wid, 'periods', pid];
+  for (const sub of ['scans', 'chunks', 'counters']) {
+    const snap = await F.getDocs(C(...base, sub));
+    const ids = snap.docs.map(d => d.id);
+    for (let i = 0; i < ids.length; i += 400) {
+      const b = F.writeBatch(db); ids.slice(i, i + 400).forEach(id => b.delete(D(...base, sub, id))); await b.commit();
+    }
+  }
+  // the warehouse falls back to its newest remaining inventory, or to none
+  const wh = (await F.getDoc(D(COL.warehouses, wid))).data() || {};
+  const b = F.writeBatch(db);
+  b.delete(D(...base));
+  if (wh.current === pid) {
+    const rest = await F.getDocs(F.query(C(COL.warehouses, wid, 'periods'), F.orderBy('createdAt', 'desc'), F.limit(3)));
+    const nxt = rest.docs.map(d => ({ id: d.id, ...d.data() })).find(p => p.id !== pid);
+    b.update(D(COL.warehouses, wid), nxt ? { current: nxt.id, currentName: nxt.name || '', currentStatus: nxt.status || 'closed', count: nxt.count || 0, listAt: nxt.listAt || 0 }
+      : { current: '', currentName: '', currentStatus: '', count: 0, listAt: 0 });
+  }
+  await b.commit();
 }
 async function setPeriodStatus(status) {
   const c = S.cur; if (!c?.pid) return;

@@ -289,7 +289,7 @@ service cloud.firestore {
       match /periods/{p} {
         allow read: if invCanRead(w);
         allow create, update: if invCanManage(w);
-        allow delete: if false;
+        allow delete: if invIsAdmin();
 
         match /chunks/{c} {
           allow read: if invCanRead(w);
