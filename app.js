@@ -1,7 +1,7 @@
 // Cooler Inventory — multi-warehouse version (Firebase Auth + Cloud Firestore)
-import { firebaseConfig as CFG } from './config.js?v=10';
-import { T, LANGS } from './i18n.js?v=10';
-import { xlsx } from './xlsx.js?v=10';
+import { firebaseConfig as CFG } from './config.js?v=11';
+import { T, LANGS } from './i18n.js?v=11';
+import { xlsx } from './xlsx.js?v=11';
 
 const FBV = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SEED = [
@@ -440,17 +440,20 @@ function scanHTML() {
 function bindScan() {
   const sc = $('scan');
   sc.setAttribute('inputmode', S.hh ? 'none' : 'text');
-  $('scanForm').onsubmit = e => { e.preventDefault(); doScan(sc.value); sc.value = ''; sc.focus({ preventScroll: true }); };
-  sc.addEventListener('keydown', e => { if (e.key === 'Tab' && sc.value.trim()) { e.preventDefault(); doScan(sc.value); sc.value = ''; } });
+  // Re-arm the field after every scan: blur and focus again, the same thing switching handheld mode does.
+  // Some handhelds (e.g. Newland) stop delivering scans into a field whose text the page changed until it is focused anew.
+  const rearm = () => { if (!document.body.contains(sc) || modalOpen()) return; sc.blur(); setTimeout(() => { if (!modalOpen()) sc.focus({ preventScroll: true }); }, 60); };
+  $('scanForm').onsubmit = e => { e.preventDefault(); doScan(sc.value); sc.value = ''; rearm(); };
+  sc.addEventListener('keydown', e => { if (e.key === 'Tab' && sc.value.trim()) { e.preventDefault(); doScan(sc.value); sc.value = ''; rearm(); } });
   // Scanners that send no Enter (or whose Enter gets lost): a burst of characters that then stops is a finished scan.
   // Hand typing is far slower than a scanner, so it never triggers this; in handheld mode any pause of 0.3 s does.
   let burstStart = 0, burstTimer = 0, lastIn = 0, evVal = '', polled = '';
-  const fire = () => { const v = sc.value; if (!v.trim()) return; sc.value = ''; evVal = ''; doScan(v); sc.focus({ preventScroll: true }); };
+  const fire = () => { const v = sc.value; if (!v.trim()) return; sc.value = ''; evVal = ''; doScan(v); rearm(); };
   sc.addEventListener('input', () => {
     clearTimeout(burstTimer);
     const v = sc.value;
     if (/[\r\n]/.test(v)) { // some scanners put the line break into the field instead of pressing Enter
-      sc.value = ''; v.split(/[\r\n]+/).filter(x => x.trim()).forEach(x => doScan(x)); sc.focus({ preventScroll: true }); return;
+      sc.value = ''; v.split(/[\r\n]+/).filter(x => x.trim()).forEach(x => doScan(x)); rearm(); return;
     }
     const now = performance.now(), gap = now - lastIn; lastIn = now; evVal = sc.value;
     if (!v) { burstStart = 0; return; }
@@ -466,7 +469,14 @@ function bindScan() {
     const v = sc.value; if (!v) evVal = '';
     if (v.trim() && v !== evVal && v === polled) { polled = ''; evVal = ''; fire(); return; }
     polled = v;
+    // keep the field ready: if nothing else has focus (focus fell to the page), take it back
+    const a = document.activeElement;
+    if (S.hh && S.view === 'scan' && !modalOpen() && (!a || a === document.body) && !document.hidden) rearm();
   }, 250);
+  if (!S.scanWake) { // coming back to the app (screen on, switched apps): re-arm
+    S.scanWake = () => { const f = $('scan'); if (f && S.view === 'scan' && !modalOpen() && !document.hidden) { f.blur(); setTimeout(() => f.focus({ preventScroll: true }), 60); } };
+    document.addEventListener('visibilitychange', S.scanWake); addEventListener('pageshow', S.scanWake); addEventListener('focus', S.scanWake);
+  }
   $('undoBtn').onclick = undo;
   $('camBtn').onclick = () => (camStream || zx) ? camClose() : camOpen();
   $('camFile').onchange = async e => {
@@ -474,8 +484,8 @@ function bindScan() {
     try { const v = await decodeFile(f); if (v) { $('toast').style.display = 'none'; doScan(v); } else toast(t('scan.noCode')); } catch (err) { toast(t('scan.noImage')); }
   };
   $('optHH').onchange = e => { S.hh = e.target.checked; ls.set('hh', S.hh); sc.setAttribute('inputmode', S.hh ? 'none' : 'text'); sc.blur(); sc.focus(); };
-  $('optSound').onchange = e => { S.sound = e.target.checked; ls.set('sound', S.sound); };
-  focusScan();
+  $('optSound').onchange = e => { S.sound = e.target.checked; ls.set('sound', S.sound); rearm(); };
+  rearm();
 }
 document.addEventListener('keydown', e => {
   const a = document.activeElement;
