@@ -1,7 +1,7 @@
 // Cooler Inventory — multi-warehouse version (Firebase Auth + Cloud Firestore)
-import { firebaseConfig as CFG } from './config.js?v=8';
-import { T, LANGS } from './i18n.js?v=8';
-import { xlsx } from './xlsx.js?v=8';
+import { firebaseConfig as CFG } from './config.js?v=9';
+import { T, LANGS } from './i18n.js?v=9';
+import { xlsx } from './xlsx.js?v=9';
 
 const FBV = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SEED = [
@@ -442,6 +442,22 @@ function bindScan() {
   sc.setAttribute('inputmode', S.hh ? 'none' : 'text');
   $('scanForm').onsubmit = e => { e.preventDefault(); doScan(sc.value); sc.value = ''; sc.focus({ preventScroll: true }); };
   sc.addEventListener('keydown', e => { if (e.key === 'Tab' && sc.value.trim()) { e.preventDefault(); doScan(sc.value); sc.value = ''; } });
+  // Scanners that send no Enter (or whose Enter gets lost): a burst of characters that then stops is a finished scan.
+  // Hand typing is far slower than a scanner, so it never triggers this; in handheld mode any pause of 0.3 s does.
+  let burstStart = 0, burstTimer = 0, lastIn = 0;
+  const fire = () => { const v = sc.value; if (!v.trim()) return; sc.value = ''; doScan(v); sc.focus({ preventScroll: true }); };
+  sc.addEventListener('input', () => {
+    clearTimeout(burstTimer);
+    const v = sc.value;
+    if (/[\r\n]/.test(v)) { // some scanners put the line break into the field instead of pressing Enter
+      sc.value = ''; v.split(/[\r\n]+/).filter(x => x.trim()).forEach(x => doScan(x)); sc.focus({ preventScroll: true }); return;
+    }
+    const now = performance.now(), gap = now - lastIn; lastIn = now;
+    if (!v) { burstStart = 0; return; }
+    if (v.length === 1 || !burstStart || gap > 500) burstStart = now; // a pause means a new entry started
+    const fast = v.trim().length >= 5 && performance.now() - burstStart < 40 * v.length + 120;
+    if (fast || S.hh) burstTimer = setTimeout(() => { if (sc.value === v) { burstStart = 0; fire(); } }, S.hh ? 300 : 180);
+  });
   $('undoBtn').onclick = undo;
   $('camBtn').onclick = () => (camStream || zx) ? camClose() : camOpen();
   $('camFile').onchange = async e => {
