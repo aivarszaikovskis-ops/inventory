@@ -1,7 +1,7 @@
 // Cooler Inventory — multi-warehouse version (Firebase Auth + Cloud Firestore)
-import { firebaseConfig as CFG } from './config.js?v=16';
-import { T, LANGS } from './i18n.js?v=16';
-import { xlsx } from './xlsx.js?v=16';
+import { firebaseConfig as CFG } from './config.js?v=17';
+import { T, LANGS } from './i18n.js?v=17';
+import { xlsx } from './xlsx.js?v=17';
 
 const FBV = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SEED = [
@@ -278,16 +278,43 @@ function attachPeriod(pid) {
   S.un.per = F.onSnapshot(D(...base), async snap => {
     const p = snap.data(); if (!p || S.cur !== ctx) return;
     ctx.period = p; ctx.norm = p.norm !== false; ctx.headers = p.headers || [];
-    if (p.listAt !== ctx.listAt) { ctx.listAt = p.listAt; await loadList(ctx, base); }
-    refresh();
+    if (p.listAt !== ctx.listAt) { ctx.listAt = p.listAt; ctx.listReady = false; await loadList(ctx, base); ctx.listReady = true; }
+    refresh(); syncCounters(ctx);
   }, () => refresh());
   S.un.cnt = F.onSnapshot(C(...base, 'counters'), snap => {
-    ctx.counters = {}; snap.forEach(d => ctx.counters[d.id] = d.data()); refresh();
+    ctx.counters = {}; snap.forEach(d => ctx.counters[d.id] = d.data()); ctx.cntReady = true; refresh(); syncCounters(ctx);
   }, () => { });
-  if (isMgr()) S.un.scans = F.onSnapshot(C(...base, 'scans'), snap => {
-    ctx.scans = new Map(); snap.forEach(d => ctx.scans.set(d.id, { id: d.id, ...d.data(), pending: d.metadata.hasPendingWrites })); refresh();
+  if (isMgr()) S.un.scans = F.onSnapshot(C(...base, 'scans'), { includeMetadataChanges: true }, snap => {
+    ctx.scans = new Map(); snap.forEach(d => ctx.scans.set(d.id, { id: d.id, ...d.data(), pending: d.metadata.hasPendingWrites }));
+    ctx.scansLive = !snap.metadata.fromCache && !snap.metadata.hasPendingWrites; refresh(); syncCounters(ctx);
   }, () => { });
   refresh();
+}
+// The overview reads per-person counters that are written at scan time. When the list is uploaded or replaced
+// after scanning started, those counters go stale (a scan counted "not in list" may now be in it). Whoever can
+// manage the warehouse and has the full list and scans open recounts them from the scans, so both views agree.
+const canMgWh = () => { const r = role(); return r === 'admin' || r === 'baltic' || (r === 'country' && S.wh?.country === S.prof.country) || (['manager', 'central'].includes(r) && S.wid === S.prof.warehouse); };
+function syncCounters(ctx) {
+  clearTimeout(ctx.syncT);
+  ctx.syncT = setTimeout(async () => {
+    if (S.cur !== ctx || !ctx.pid || !ctx.listReady || !ctx.scansLive || !ctx.cntReady || !canMgWh() || !navigator.onLine) return;
+    const want = {};
+    for (const sc of ctx.scans.values()) {
+      if (!sc.uid) continue;
+      const w = want[sc.uid] ||= { found: 0, extra: 0, who: sc.who || '', at: '' };
+      if (ctx.idx.has(nz(sc.sn, ctx.norm))) w.found++; else w.extra++;
+      if ((sc.t || '') > w.at) { w.at = sc.t || ''; w.who = sc.who || w.who; }
+    }
+    for (const uid of Object.keys(ctx.counters)) want[uid] ||= { found: 0, extra: 0 };
+    const b = F.writeBatch(db); let n = 0;
+    for (const [uid, w] of Object.entries(want)) {
+      const c = ctx.counters[uid] || {};
+      if ((c.found || 0) === w.found && (c.extra || 0) === w.extra) continue;
+      const d = { found: w.found, extra: w.extra }; if (w.who) d.who = w.who; if (w.at && !c.at) d.at = w.at;
+      b.set(D(COL.warehouses, S.wid, 'periods', ctx.pid, 'counters', uid), d, { merge: true }); n++;
+    }
+    if (n) { try { await b.commit(); } catch (e) { } }
+  }, 3000);
 }
 async function loadList(ctx, base) {
   const tok = (ctx.tok = (ctx.tok || 0) + 1);
