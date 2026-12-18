@@ -1,7 +1,7 @@
 // Cooler Inventory — multi-warehouse version (Firebase Auth + Cloud Firestore)
-import { firebaseConfig as CFG } from './config.js?v=14';
-import { T, LANGS } from './i18n.js?v=14';
-import { xlsx } from './xlsx.js?v=14';
+import { firebaseConfig as CFG } from './config.js?v=15';
+import { T, LANGS } from './i18n.js?v=15';
+import { xlsx } from './xlsx.js?v=15';
 
 const FBV = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SEED = [
@@ -462,7 +462,7 @@ function bindScan() {
   // Re-arm the field after every scan: blur and focus again, the same thing switching handheld mode does.
   // Some handhelds (e.g. Newland) stop delivering scans into a field whose text the page changed until it is focused anew.
   const rearm = () => { if (!document.body.contains(sc) || modalOpen()) return; sc.blur(); setTimeout(() => { if (!modalOpen()) sc.focus({ preventScroll: true }); }, 60); };
-  $('scanForm').onsubmit = e => { e.preventDefault(); doScan(sc.value); sc.value = ''; rearm(); };
+  $('scanForm').onsubmit = e => { e.preventDefault(); const v = sc.value; if (v.trim() && !pickSn(v)) { doScan(v); sc.focus({ preventScroll: true }); return; } doScan(v); sc.value = ''; rearm(); };
   sc.addEventListener('keydown', e => { if (e.key === 'Tab' && sc.value.trim()) { e.preventDefault(); doScan(sc.value); sc.value = ''; rearm(); } });
   // Scanners that send no Enter (or whose Enter gets lost): a burst of characters that then stops is a finished scan.
   // Hand typing is far slower than a scanner, so it never triggers this; in handheld mode any pause of 0.3 s does.
@@ -477,8 +477,10 @@ function bindScan() {
     const now = performance.now(), gap = now - lastIn; lastIn = now; evVal = sc.value;
     if (!v) { burstStart = 0; return; }
     if (v.length === 1 || !burstStart || gap > 500) burstStart = now; // a pause means a new entry started
-    const fast = v.trim().length >= 5 && performance.now() - burstStart < 40 * v.length + 120;
-    if (fast || S.hh) burstTimer = setTimeout(() => { if (sc.value === v) { burstStart = 0; fire(); } }, S.hh ? 300 : 180);
+    // only a complete serial number (LV/LT/EE + 8 digits) is sent by itself; anything else waits for Enter or Check
+    if (!pickSn(v)) return;
+    const fast = performance.now() - burstStart < 40 * v.length + 120;
+    if (fast || S.hh || fullSn(v)) burstTimer = setTimeout(() => { if (sc.value === v) { burstStart = 0; fire(); } }, S.hh ? 300 : 180);
   });
   // Some scanners (e.g. Newland "Fill in EditText directly") set the field's text without any keyboard or input event.
   // Text that appears that way and then stays put is a scan.
@@ -486,7 +488,7 @@ function bindScan() {
   S.scanPoll = setInterval(() => {
     if (!document.body.contains(sc)) { clearInterval(S.scanPoll); return; }
     const v = sc.value; if (!v) evVal = '';
-    if (v.trim() && v !== evVal && v === polled) { polled = ''; evVal = ''; fire(); return; }
+    if (v.trim() && v !== evVal && v === polled && pickSn(v)) { polled = ''; evVal = ''; fire(); return; }
     polled = v;
     // keep the field ready: if nothing else has focus (focus fell to the page), take it back
     const a = document.activeElement;
@@ -545,8 +547,14 @@ function extra(ctx, i) {
   return [model(ctx, i) ? t('w.model') + ': ' + model(ctx, i) : '', ...H.map((h, j) => j > 0 && j !== m && c[j] && h ? h + ': ' + c[j] : '')].filter(Boolean).slice(0, 4).join(' · ');
 }
 
+// Cooler serial numbers: country code + 8 digits, e.g. LV10010041, LT…, EE….
+const SN_RE = /(LV|LT|EE)\d{8}/;
+const pickSn = v => (String(v || '').toUpperCase().replace(/\s+/g, '').match(SN_RE) || [null])[0];
+const fullSn = v => /^(LV|LT|EE)\d{8}$/.test(String(v || '').toUpperCase().replace(/\s+/g, ''));
 async function doScan(raw) {
-  const sn = String(raw || '').trim().slice(0, 200); if (!sn) return;
+  const txt = String(raw || '').trim().slice(0, 200); if (!txt) return;
+  const sn = pickSn(txt);
+  if (!sn) { verdict('bad', t('v.badFormat'), txt, t('v.badFormatInfo')); beep('bad'); return false; }
   const ctx = S.cur;
   if (!ctx || !ctx.pid || !ctx.period) { verdict('off', t('v.noPeriod'), sn, t('v.noPeriodInfo')); beep('off'); return; }
   if (ctx.period.status !== 'open') { verdict('off', t('v.closed'), sn, t('v.closedInfo')); beep('off'); return; }
@@ -597,7 +605,7 @@ async function undo() {
 
 /* camera */
 let camStream = null, camT = null, zx = null, lastCode = '', lastAt = 0;
-function hit(v) { const n = Date.now(); if (!v || (v === lastCode && n - lastAt < 3000)) return; lastCode = v; lastAt = n; doScan(v); }
+function hit(v) { const n = Date.now(); if (!v || !pickSn(v) || (v === lastCode && n - lastAt < 3000)) return; lastCode = v; lastAt = n; doScan(v); }
 async function camOpen() {
   const v = $('camVid'); if (!v) return; $('camBox').hidden = false; $('camBtn').textContent = t('scan.camOff');
   try {
