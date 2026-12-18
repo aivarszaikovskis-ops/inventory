@@ -1,7 +1,7 @@
 // Cooler Inventory — multi-warehouse version (Firebase Auth + Cloud Firestore)
-import { firebaseConfig as CFG } from './config.js?v=15';
-import { T, LANGS } from './i18n.js?v=15';
-import { xlsx } from './xlsx.js?v=15';
+import { firebaseConfig as CFG } from './config.js?v=16';
+import { T, LANGS } from './i18n.js?v=16';
+import { xlsx } from './xlsx.js?v=16';
 
 const FBV = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SEED = [
@@ -462,7 +462,7 @@ function bindScan() {
   // Re-arm the field after every scan: blur and focus again, the same thing switching handheld mode does.
   // Some handhelds (e.g. Newland) stop delivering scans into a field whose text the page changed until it is focused anew.
   const rearm = () => { if (!document.body.contains(sc) || modalOpen()) return; sc.blur(); setTimeout(() => { if (!modalOpen()) sc.focus({ preventScroll: true }); }, 60); };
-  $('scanForm').onsubmit = e => { e.preventDefault(); const v = sc.value; if (v.trim() && !pickSn(v)) { doScan(v); sc.focus({ preventScroll: true }); return; } doScan(v); sc.value = ''; rearm(); };
+  $('scanForm').onsubmit = e => { e.preventDefault(); const v = sc.value; if (v.trim() && !pickSn(v) && role() !== 'admin') { doScan(v); sc.focus({ preventScroll: true }); return; } doScan(v); sc.value = ''; rearm(); };
   sc.addEventListener('keydown', e => { if (e.key === 'Tab' && sc.value.trim()) { e.preventDefault(); doScan(sc.value); sc.value = ''; rearm(); } });
   // Scanners that send no Enter (or whose Enter gets lost): a burst of characters that then stops is a finished scan.
   // Hand typing is far slower than a scanner, so it never triggers this; in handheld mode any pause of 0.3 s does.
@@ -553,7 +553,8 @@ const pickSn = v => (String(v || '').toUpperCase().replace(/\s+/g, '').match(SN_
 const fullSn = v => /^(LV|LT|EE)\d{8}$/.test(String(v || '').toUpperCase().replace(/\s+/g, ''));
 async function doScan(raw) {
   const txt = String(raw || '').trim().slice(0, 200); if (!txt) return;
-  const sn = pickSn(txt);
+  // administrators may also enter numbers in other formats (typed and confirmed with Enter / Check)
+  const sn = pickSn(txt) || (role() === 'admin' ? txt.toUpperCase().replace(/\s+/g, '') : null);
   if (!sn) { verdict('bad', t('v.badFormat'), txt, t('v.badFormatInfo')); beep('bad'); return false; }
   const ctx = S.cur;
   if (!ctx || !ctx.pid || !ctx.period) { verdict('off', t('v.noPeriod'), sn, t('v.noPeriodInfo')); beep('off'); return; }
